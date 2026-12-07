@@ -1155,6 +1155,11 @@ pub enum Command {
     ConversionRight = 13,
     /// 像 `CommitRaw` 一样原样上屏，但不把上屏的字母学成英文词：专用英文里上屏预编辑原文并结束组字（`CommitRaw` 会学这个词），其余情况与 `CommitRaw` 相同，`SessionOptions::learn_typed_spellings_on_enter` 也不起作用。拼写纠错的「回车上屏原文就关掉这段输入的纠错」照常记下。由 [`crate::Session::command`] 处理，组字的各条内部路径收不到它。
     CommitRawWithoutLearning = 14,
+    CommitJapaneseHiragana = 15,
+    CommitJapaneseKatakana = 16,
+    CommitJapaneseHalfwidth = 17,
+    CommitJapaneseFullwidthRomaji = 18,
+    CommitJapaneseRomaji = 19,
 }
 
 impl Command {
@@ -1175,6 +1180,11 @@ impl Command {
             12 => Self::ConversionLeft,
             13 => Self::ConversionRight,
             14 => Self::CommitRawWithoutLearning,
+            15 => Self::CommitJapaneseHiragana,
+            16 => Self::CommitJapaneseKatakana,
+            17 => Self::CommitJapaneseHalfwidth,
+            18 => Self::CommitJapaneseFullwidthRomaji,
+            19 => Self::CommitJapaneseRomaji,
             _ => return None,
         })
     }
@@ -1196,11 +1206,16 @@ impl Command {
             Self::ConversionLeft => "ConversionLeft",
             Self::ConversionRight => "ConversionRight",
             Self::CommitRawWithoutLearning => "CommitRawWithoutLearning",
+            Self::CommitJapaneseHiragana => "CommitJapaneseHiragana",
+            Self::CommitJapaneseKatakana => "CommitJapaneseKatakana",
+            Self::CommitJapaneseHalfwidth => "CommitJapaneseHalfwidth",
+            Self::CommitJapaneseFullwidthRomaji => "CommitJapaneseFullwidthRomaji",
+            Self::CommitJapaneseRomaji => "CommitJapaneseRomaji",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        (0..=14)
+        (0..=19)
             .filter_map(Self::from_u8)
             .find(|command| command.name() == name)
     }
@@ -1669,6 +1684,8 @@ pub enum PersonalDictionaryKind {
     Cantonese = 5,
     /// 新世纪五笔，写入 `wubixsj` 表，日志里的 `dictionary` 也是 `wubixsj`。序号追加在末尾，已有的值不变。
     WubiXsj = 6,
+    /// Japanese entries use canonical kana readings in the local user journal.
+    Japanese = 7,
 }
 
 impl PersonalDictionaryKind {
@@ -1681,6 +1698,7 @@ impl PersonalDictionaryKind {
             4 => Self::Wubi98,
             5 => Self::Cantonese,
             6 => Self::WubiXsj,
+            7 => Self::Japanese,
             _ => return None,
         })
     }
@@ -1692,7 +1710,7 @@ impl PersonalDictionaryKind {
 
     /// 不写 `msime-pinyin.db` 的种类：英文词写在 `msime-english.db`，粤语词只记在日志里。代次里没有主词库时只有它们能编辑、列出。
     pub fn stored_without_main_dictionary(self) -> bool {
-        matches!(self, Self::English | Self::Cantonese)
+        matches!(self, Self::English | Self::Cantonese | Self::Japanese)
     }
 
     /// 五笔种类对应的 `msime-pinyin.db` 码表。
@@ -1701,7 +1719,9 @@ impl PersonalDictionaryKind {
             Self::Wubi => Some(WubiProfileKind::Wubi86.table()),
             Self::Wubi98 => Some(WubiProfileKind::Wubi98.table()),
             Self::WubiXsj => Some(WubiProfileKind::WubiXsj.table()),
-            Self::Pinyin | Self::QuickPhrase | Self::English | Self::Cantonese => None,
+            Self::Pinyin | Self::QuickPhrase | Self::English | Self::Cantonese | Self::Japanese => {
+                None
+            }
         }
     }
 
@@ -1715,6 +1735,7 @@ impl PersonalDictionaryKind {
             Self::Wubi98 => "wubi98",
             Self::Cantonese => "cantonese",
             Self::WubiXsj => "wubixsj",
+            Self::Japanese => "japanese",
         }
     }
 
@@ -1727,6 +1748,7 @@ impl PersonalDictionaryKind {
             "wubi98" => Self::Wubi98,
             "cantonese" => Self::Cantonese,
             "wubixsj" => Self::WubiXsj,
+            "japanese" => Self::Japanese,
             _ => return None,
         })
     }

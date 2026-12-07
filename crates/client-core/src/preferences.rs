@@ -1571,6 +1571,58 @@ pub struct CantonesePreferences {
     pub input_method: CantoneseInputMethod,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "preferences-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum JapanesePreeditStyle {
+    #[default]
+    Kana,
+    Romaji,
+    Segmented,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "preferences-schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct JapanesePreferences {
+    pub jis_kana: bool,
+    pub edit_unit: JapaneseEditUnit,
+    pub input_preedit: JapanesePreeditStyle,
+    pub candidate_preedit: JapanesePreeditStyle,
+    /// Keep the original spelling when Enter ends a temporary Japanese composition.
+    pub enter: JapaneseEnterBehavior,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "preferences-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum JapaneseEditUnit {
+    #[default]
+    Kana,
+    Romaji,
+}
+
+impl JapanesePreferences {
+    pub fn edits_romaji_characters(&self) -> bool {
+        !self.jis_kana && self.edit_unit == JapaneseEditUnit::Romaji
+    }
+}
+
+impl JapanesePreferences {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "preferences-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum JapaneseEnterBehavior {
+    #[default]
+    Original,
+    Displayed,
+}
+
 impl CantonesePreferences {
     fn is_default(&self) -> bool {
         *self == Self::default()
@@ -2270,6 +2322,9 @@ pub struct Preferences {
     #[cfg_attr(feature = "preferences-schema", schemars(!skip_serializing_if))]
     #[serde(default, skip_serializing_if = "CantonesePreferences::is_default")]
     pub cantonese: CantonesePreferences,
+    /// Physical kana layout and display preferences used by the Fcitx5 client.
+    #[serde(default, skip_serializing_if = "JapanesePreferences::is_default")]
+    pub japanese: JapanesePreferences,
     /// 只出单字：全拼、双拼、五笔和粤拼的候选只留单个汉字，选一个字后剩下的拼写接着组字。默认关闭。
     #[serde(default)]
     pub single_character_only: bool,
@@ -4973,6 +5028,7 @@ impl Default for Preferences {
             vietnamese: VietnamesePreferences::default(),
             korean: KoreanPreferences::default(),
             cantonese: CantonesePreferences::default(),
+            japanese: JapanesePreferences::default(),
             single_character_only: false,
             caret_edit_suffix: false,
             candidate_page_size: 6,

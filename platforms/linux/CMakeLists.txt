@@ -1540,6 +1540,7 @@ set(MSIME_NOTICE_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/../../resources/licenses/plamo-community-license.txt"
   "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE"
   "${CMAKE_CURRENT_SOURCE_DIR}/data/THIRD_PARTY_NOTICES.txt"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../crates/engine/src/japanese/data/NOTICE.txt"
   "${CMAKE_CURRENT_SOURCE_DIR}/../../resources/licenses/msime-engine-dictionary-NOTICE.md"
   "${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpcodes/ENGINE-NOTICE.md"
   "${CMAKE_CURRENT_SOURCE_DIR}/../../resources/helpcodes/NOTICE.md"
@@ -1573,6 +1574,7 @@ set(MSIME_NOTICE_NAMES
   plamo-community-license.txt
   copyright
   THIRD_PARTY_NOTICES.txt
+  japanese-conversion-NOTICE.txt
   msime-engine-dictionary-NOTICE.md
   msime-engine-helpcode-NOTICE.md
   msime-helpcode-jiajia-NOTICE.md

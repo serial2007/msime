@@ -114,6 +114,7 @@ export function dictionaryExportName(kind: LocalDictionaryKind): string {
     english: "水杉IME-英文用户词库.txt",
     quick_phrase: "水杉IME-快捷短语用户词库.txt",
     cantonese: "水杉IME-粤语用户词库.txt",
+    japanese: "水杉IME-日语用户词库.txt",
   };
   return names[kind];
 }
@@ -128,6 +129,7 @@ export function dictionaryKindLabel(kind: string): string {
       english: "英文",
       quick_phrase: "快捷短语",
       cantonese: "粤语",
+      japanese: "日语",
     }[kind] ?? "词库"
   );
 }

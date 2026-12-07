@@ -406,6 +406,11 @@ pub extern "C" fn msime_client_command(handle: u64, command: u32) -> *mut c_char
         17 => Action::Command(Command::ConversionLeft),
         18 => Action::Command(Command::ConversionRight),
         21 => Action::Command(Command::EnterQuickPhrase),
+        22 => Action::Command(Command::CommitJapaneseHiragana),
+        23 => Action::Command(Command::CommitJapaneseKatakana),
+        24 => Action::Command(Command::CommitJapaneseHalfwidth),
+        25 => Action::Command(Command::CommitJapaneseFullwidthRomaji),
+        26 => Action::Command(Command::CommitJapaneseRomaji),
         // 宿主已经自己写入了文本：对会话同 Cancel，生命周期里结束原因记 HostCommit。
         lifecycle::COMMAND_CANCEL_AFTER_HOST_COMMIT => {
             return dispatch_call(

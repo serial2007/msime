@@ -220,9 +220,14 @@ impl InputSession {
                 self.leave_conversion();
                 None
             }
-            Command::CycleKanaVariant | Command::CommitReading | Command::ConvertHanja => {
-                Some(KeyResult::unhandled())
-            }
+            Command::CycleKanaVariant
+            | Command::CommitReading
+            | Command::ConvertHanja
+            | Command::CommitJapaneseHiragana
+            | Command::CommitJapaneseKatakana
+            | Command::CommitJapaneseHalfwidth
+            | Command::CommitJapaneseFullwidthRomaji
+            | Command::CommitJapaneseRomaji => Some(KeyResult::unhandled()),
         }
     }
 

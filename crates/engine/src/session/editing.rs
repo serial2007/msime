@@ -1,6 +1,8 @@
 //! Caret editing, the editing text, segment boundaries and caret-prefix decoding (core-session.md §5.9, overlays.md §7.6).
 
 use super::input::InputSession;
+use crate::japanese::romaji::{delete_edit_unit, edit_units, insert_edit_unit, unit_boundary};
+use crate::japanese::scheme::MAX_JAPANESE_KEYS;
 use crate::local::url;
 use crate::local::GENERATED_MODE_INPUT_LIMIT;
 use crate::shuangpin::query::{
@@ -74,6 +76,13 @@ impl InputSession {
 
     /// input_session_editing.cpp:123-159.
     pub(super) fn edit_at_caret(&mut self, command: Command) -> KeyResult {
+        if self.is_japanese()
+            && !self.japanese_romaji_characters
+            && !self.dedicated_english
+            && self.editing_text_len() > self.editing_begin()
+        {
+            return self.edit_japanese_at_caret(command);
+        }
         let text_len = self.editing_text_len();
         let mut caret = self.caret.unwrap_or(text_len).min(text_len);
         let begin = self.editing_begin();
@@ -107,6 +116,39 @@ impl InputSession {
         KeyResult::handled()
     }
 
+    fn edit_japanese_at_caret(&mut self, command: Command) -> KeyResult {
+        let text = self.editing_text();
+        let marker = self.editing_begin();
+        let raw = &text[marker..];
+        let units = edit_units(raw);
+        let caret = self.caret_position().saturating_sub(marker);
+        let index = units.partition_point(|unit| unit.end <= caret);
+        let target = match command {
+            Command::MoveLeft => unit_boundary(&units, index.saturating_sub(1)),
+            Command::MoveRight => unit_boundary(&units, (index + 1).min(units.len())),
+            Command::MoveHome => 0,
+            Command::MoveEnd => raw.len(),
+            Command::Backspace | Command::DeleteForward => {
+                let removed = if command == Command::Backspace {
+                    index.checked_sub(1)
+                } else {
+                    Some(index)
+                };
+                let Some(removed) = removed.filter(|index| *index < units.len()) else {
+                    return KeyResult::handled();
+                };
+                let (remainder, offset) =
+                    delete_edit_unit(raw, &units, removed, MAX_JAPANESE_KEYS - marker);
+                let replaced = format!("{}{remainder}", &text[..marker]);
+                return self.replace_editing_text(&replaced, marker + offset);
+            }
+            _ => return KeyResult::unhandled(),
+        };
+        self.caret = Some(marker + target);
+        self.update_mixed_candidates();
+        KeyResult::handled()
+    }
+
     /// 从编辑文字里删掉 `removed` 后剩下 `text`。网址模式删空就退出；删掉的是末尾那个、正是进入网址模式的键（`url_reverts`）时退回组字，否则与其他模式一样替换编辑文字。
     fn delete_editing_character(&mut self, text: String, caret: usize, removed: char) -> KeyResult {
         if self.local_mode == LocalInputMode::Url {
@@ -127,6 +169,25 @@ impl InputSession {
     pub(super) fn insert_at_caret(&mut self, value: u8) -> KeyResult {
         let mut text = self.editing_text();
         let caret = self.caret_position();
+        if self.is_japanese()
+            && !self.japanese_romaji_characters
+            && !self.dedicated_english
+            && (value.is_ascii_alphabetic() || matches!(value, b'\'' | b'-'))
+        {
+            let marker = self.editing_begin();
+            let raw = &text[marker..];
+            if let Some((changed, offset)) = insert_edit_unit(
+                raw,
+                &edit_units(raw),
+                caret.saturating_sub(marker),
+                char::from(value),
+                MAX_JAPANESE_KEYS - marker,
+            ) {
+                let replaced = format!("{}{changed}", &text[..marker]);
+                return self.replace_editing_text(&replaced, marker + offset);
+            }
+            return KeyResult::handled();
+        }
         let lower = value.is_ascii_lowercase();
         let upper = value.is_ascii_uppercase();
         let mut accepted = lower || upper;
@@ -304,6 +365,15 @@ impl InputSession {
 
     /// input_session_editing.cpp:80-121.
     pub(super) fn segment_raw_boundaries(&self) -> Vec<usize> {
+        if self.is_japanese() && !self.dedicated_english {
+            let raw = &self.engine.request().raw_input_with_cases;
+            let marker = self.editing_begin();
+            let mut spans = Vec::new();
+            crate::japanese::romaji::reading_boundaries(&raw.to_ascii_lowercase(), &mut spans);
+            return std::iter::once(marker)
+                .chain(spans.into_iter().map(|(_, raw_end)| marker + raw_end))
+                .collect();
+        }
         // Local modes and dedicated English spell words, not syllables: the host edits them one character at a time.
         if self.dedicated_english || self.local_mode != LocalInputMode::None {
             return Vec::new();
@@ -393,7 +463,7 @@ impl InputSession {
     /// The last segment boundary at or before the caret, or the raw length.
     pub(super) fn prefix_end(&self) -> usize {
         let raw_length = self.raw_with_cases().len();
-        if self.caret.is_none() {
+        if self.caret.is_none() || self.is_japanese() {
             return raw_length;
         }
         let boundaries = self.segment_raw_boundaries();

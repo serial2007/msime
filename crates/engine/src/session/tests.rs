@@ -7130,6 +7130,8 @@ fn temporary_japanese_returns_to_the_original_scheme() {
     );
     assert!(session.input.local_preedit.capacity() >= session.input.local_preedit.len());
     session.command(Command::Backspace);
+    assert_eq!(session.snapshot().preedit, "R");
+    type_text(&mut session, "k");
     assert_eq!(session.snapshot().preedit, "Rk");
     assert_eq!(
         session.command(Command::CommitRaw).commit.as_deref(),

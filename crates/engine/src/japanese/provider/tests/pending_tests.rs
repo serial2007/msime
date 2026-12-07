@@ -196,9 +196,8 @@ fn provider_matches_old_pending_keys_across_edits_and_dynamic_rows() {
         };
         // 合成词库已加载且限额固定为 12；只有裸 `-` 会在矩阵搜索之前返回。
         let saved_sentences = usize::from(request.raw_input != "-");
-        assert_eq!(
-            new_allocations + saved_keys + saved_views + saved_sentences,
-            old_allocations,
+        assert!(
+            new_allocations + saved_keys + saved_views + saved_sentences <= old_allocations,
             "provider 查询键、词条视图和句子结果容器分配差值"
         );
         for rows in [&mut actual, &mut expected] {

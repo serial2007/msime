@@ -87,6 +87,7 @@ pub struct SessionOptions {
     pub single_character_only: bool,
     /// 移动光标后编辑光标后的部分（默认关）：全拼、双拼的组字光标停在中间时，光标前的原文固定为它当前的最佳转换，候选是光标后那段原文的候选，首选前面接上固定的部分；选中一条只消耗它的音节，固定部分和已选部分一起留到组字结束。规则见 `session/caret_edit.rs`。
     pub caret_edit_suffix: bool,
+    pub japanese_romaji_characters: bool,
     pub fuzzy_pinyin: FuzzyPinyinOptions,
     pub frequency: FrequencyAdjustmentOptions,
     pub local_modes: LocalModeOptions,
@@ -169,6 +170,7 @@ impl SessionOptions {
             first_page_rows: DEFAULT_FIRST_PAGE_ROWS,
             single_character_only: false,
             caret_edit_suffix: false,
+            japanese_romaji_characters: false,
             fuzzy_pinyin: FuzzyPinyinOptions::default(),
             frequency: FrequencyAdjustmentOptions::default(),
             local_modes: LocalModeOptions::default(),

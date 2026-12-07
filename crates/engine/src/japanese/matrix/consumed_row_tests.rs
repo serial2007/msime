@@ -43,6 +43,8 @@ fn retained_reference_search(
         text: String::new(),
         cost: 0,
         right_id: 0,
+        unknown: 0,
+        last_word_bytes: 0,
     });
 
     for start in 0..mora_count {

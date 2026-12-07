@@ -21,6 +21,7 @@ fn import_engine_options() -> msime_engine::host::EngineOptions {
         cantonese_output_conversion: None,
         single_character_only: false,
         caret_edit_suffix: false,
+        japanese_romaji_characters: false,
         learning: false,
         learn_english_on_enter: true,
         next_word_prediction: false,

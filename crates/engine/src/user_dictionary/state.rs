@@ -894,7 +894,7 @@ pub(super) fn apply_entry(
             apply_english(transaction, key, value, deleted, weight, display)
         }
         // 粤语词没有工作表：用户自己加的和打字造的词由 `merge_dictionary_state` 按词计数；删除留下的墓碑和调频写下的权重不进快照，计入 skipped。
-        PersonalDictionaryKind::Cantonese => Ok(false),
+        PersonalDictionaryKind::Cantonese | PersonalDictionaryKind::Japanese => Ok(false),
     }
 }
 

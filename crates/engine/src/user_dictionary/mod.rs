@@ -6,6 +6,7 @@ pub mod bundled;
 pub mod generation;
 pub mod habits;
 pub mod journal;
+pub(crate) mod journal_words;
 mod learning_clock;
 mod learning_floor;
 pub mod learning_sync;

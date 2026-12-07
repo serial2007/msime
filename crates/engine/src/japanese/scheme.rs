@@ -3,6 +3,8 @@
 use super::romaji::{convert_romaji, hiragana_to_romaji, next_kana_variant, romaji_reading_into};
 use crate::types::{QueryRequest, SchemeKey, SchemeType};
 
+pub(crate) const MAX_JAPANESE_KEYS: usize = 64;
+
 #[derive(Debug, Clone, Default)]
 pub struct JapaneseRomajiScheme {
     raw: String,
@@ -18,6 +20,14 @@ impl JapaneseRomajiScheme {
     }
 
     pub fn handle_key(&mut self, key: SchemeKey) -> bool {
+        if self.raw.len() >= MAX_JAPANESE_KEYS
+            && matches!(
+                key,
+                SchemeKey::Letter(_) | SchemeKey::Apostrophe | SchemeKey::Minus
+            )
+        {
+            return false;
+        }
         match key {
             SchemeKey::Backspace => self.raw.pop().is_some(),
             SchemeKey::Apostrophe => {

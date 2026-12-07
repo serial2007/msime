@@ -104,7 +104,7 @@ export async function readScelFile(
 }
 
 export type PersonalDictionaryImportEntry = {
-  kind: "pinyin" | "wubi" | "wubi98" | "wubixsj" | "quickPhrase" | "english" | "cantonese";
+  kind: "pinyin" | "wubi" | "wubi98" | "wubixsj" | "quickPhrase" | "english" | "cantonese" | "japanese";
   key: string;
   value: string;
   weight: number;
@@ -118,6 +118,7 @@ const personalDictionaryKinds = new Set<PersonalDictionaryImportEntry["kind"]>([
   "quickPhrase",
   "english",
   "cantonese",
+  "japanese",
 ]);
 
 function personalEntryIdentity(entry: PersonalDictionaryImportEntry): string {
@@ -187,7 +188,9 @@ export function parsePersonalDictionaryImport(text: string): PersonalDictionaryI
             ? normalizedKey.length > 0 && keyBytes <= 32 && /^[a-z]+$/.test(normalizedKey)
             : entry.kind === "cantonese"
               ? keyBytes <= 512 && /^[a-z]+[1-6]?( [a-z]+[1-6]?)*$/.test(normalizedKey)
-              : normalizedKey.length > 0 && keyBytes <= 64 && /^[a-z'-]+$/.test(normalizedKey);
+              : entry.kind === "japanese"
+                ? keyBytes <= 512 && (/^[a-z'-]+$/.test(normalizedKey) || /^[ぁ-ゖァ-ヶー]+$/.test(normalizedKey))
+                : normalizedKey.length > 0 && keyBytes <= 64 && /^[a-z'-]+$/.test(normalizedKey);
     if (
       !keyValid ||
       word.length === 0 ||
@@ -233,7 +236,8 @@ export type LocalDictionaryKind =
   | "wubixsj"
   | "quick_phrase"
   | "english"
-  | "cantonese";
+  | "cantonese"
+  | "japanese";
 export type ResourceDictionaryKind =
   | "japanese"
   | "cantonese"

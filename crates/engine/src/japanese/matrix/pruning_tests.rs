@@ -68,6 +68,8 @@ fn reference_search(
         text: String::new(),
         cost: 0,
         right_id: 0,
+        unknown: 0,
+        last_word_bytes: 0,
     });
 
     for start in 0..mora_count {
@@ -88,6 +90,8 @@ fn reference_search(
                         text: join_text(&previous.text, lemma.surface),
                         cost,
                         right_id: lemma.right_id,
+                        unknown: 0,
+                        last_word_bytes: 0,
                     });
                 }
             }
@@ -99,6 +103,8 @@ fn reference_search(
                 text: join_text(&previous.text, kana),
                 cost: previous.cost + i64::from(UNKNOWN_KANA_COST),
                 right_id: 0,
+                unknown: 0,
+                last_word_bytes: 0,
             });
         }
 
@@ -279,6 +285,8 @@ fn rows_match_stable_batch_sort_across_random_batches_without_growing() {
                     text: join_text("合成", &suffix),
                     cost,
                     right_id,
+                    unknown: 0,
+                    last_word_bytes: 0,
                 });
                 serial += 1;
             }

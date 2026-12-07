@@ -321,6 +321,22 @@ pub fn convert_romaji(input: &str) -> RomajiConversion {
     result
 }
 
+pub(crate) fn canonical_user_reading(input: &str) -> Option<String> {
+    let input = input.trim();
+    if input.is_ascii() {
+        let value = convert_romaji(input);
+        return (value.complete
+            && value
+                .hiragana
+                .chars()
+                .all(|ch| matches!(ch, 'ぁ'..='ゖ' | 'ー')))
+        .then_some(value.hiragana);
+    }
+    let value = hiragana_input(input);
+    (!value.is_empty() && value.chars().all(|ch| matches!(ch, 'ぁ'..='ゖ' | 'ー')))
+        .then(|| value.into_owned())
+}
+
 /// 按原扫描规则写回转换结果，复用平假名和待定尾部的容量。
 pub(crate) fn convert_romaji_into(input: &str, destination: &mut RomajiConversion) {
     destination.hiragana.clear();
@@ -347,6 +363,53 @@ pub(crate) fn romaji_display_reading_into(input: &str, destination: &mut String)
     destination.push_str(pending);
 }
 
+pub(crate) fn script_text(raw: &str, command: crate::types::Command) -> String {
+    use crate::types::Command;
+
+    if command == Command::CommitJapaneseRomaji {
+        return raw.chars().filter(|ch| *ch != '\'').collect();
+    }
+    if command == Command::CommitJapaneseFullwidthRomaji {
+        return raw
+            .chars()
+            .filter(|ch| *ch != '\'')
+            .map(|ch| char::from_u32(u32::from(ch) + 0xFEE0).unwrap_or(ch))
+            .collect();
+    }
+    let mut reading = String::new();
+    romaji_display_reading_into(raw, &mut reading);
+    reading.retain(|ch| ch != '\'');
+    if command == Command::CommitJapaneseHiragana {
+        return reading;
+    }
+    let katakana = hiragana_to_katakana(&reading);
+    if command == Command::CommitJapaneseKatakana {
+        return katakana;
+    }
+    const FULL: &str = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン";
+    const VOICED: &str = "ガギグゲゴザジズゼゾダヂヅデドバビブベボヴヷヺ";
+    const VOICED_BASE: &str = "カキクケコサシスセソタチツテトハヒフヘホウワヲ";
+    const SEMIVOICED: &str = "パピプペポ";
+    let mut halfwidth = String::with_capacity(katakana.len() * 2);
+    for ch in katakana.chars() {
+        let (base, mark) = if let Some(index) = VOICED.chars().position(|kana| kana == ch) {
+            (VOICED_BASE.chars().nth(index).unwrap_or(ch), Some('ﾞ'))
+        } else if let Some(index) = SEMIVOICED.chars().position(|kana| kana == ch) {
+            ("ハヒフヘホ".chars().nth(index).unwrap_or(ch), Some('ﾟ'))
+        } else {
+            (ch, None)
+        };
+        halfwidth.push(
+            FULL.chars()
+                .position(|kana| kana == base)
+                .and_then(|index| char::from_u32(0xFF61 + index as u32))
+                .unwrap_or(base),
+        );
+        halfwidth.extend(mark);
+    }
+    halfwidth
+}
+
 /// 只判断是否有假名且没有待定尾部，不物化转换字符串。
 pub(crate) fn is_romaji_complete(input: &str) -> bool {
     let normalized = normalized_romaji(input);
@@ -369,41 +432,53 @@ pub(crate) fn count_morae(hiragana: &str) -> usize {
 }
 
 /// 逐个发出假名，返回尚未消费的尾部；调用方持有规范化输入的存储。
-fn scan_romaji(normalized: &str, emit: impl FnMut(&'static str)) -> &str {
+fn scan_romaji(normalized: &str, emit: impl FnMut(&str)) -> &str {
     scan_romaji_with(normalized, false, emit)
 }
 
 /// `keep_trailing_n` 为真时末尾单个 `n` 不发出ん，留在返回的尾部里（只给画读音用）。
-fn scan_romaji_with(
+fn scan_romaji_with(normalized: &str, keep_trailing_n: bool, mut emit: impl FnMut(&str)) -> &str {
+    scan_romaji_spans(normalized, keep_trailing_n, |kana, _| emit(kana))
+}
+
+fn scan_romaji_spans(
     normalized: &str,
     keep_trailing_n: bool,
-    mut emit: impl FnMut(&'static str),
+    mut emit: impl FnMut(&str, usize),
 ) -> &str {
     let bytes = normalized.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
+        if bytes[index] == b'\'' {
+            if index + 1 == bytes.len() {
+                return &normalized[index..];
+            }
+            index += 1;
+            emit("", index);
+            continue;
+        }
         if bytes[index] == b'n' {
             match bytes.get(index + 1).copied() {
                 None if keep_trailing_n => return &normalized[index..],
                 None => {
-                    emit(MORAIC_N);
                     index += 1;
+                    emit(MORAIC_N, index);
                     continue;
                 }
                 Some(b'\'') => {
-                    emit(MORAIC_N);
                     index += 2;
+                    emit(MORAIC_N, index);
                     continue;
                 }
                 Some(b'n') => {
                     // `nn` 一律是一个ん，和微软、Google 日文输入法及 Rime 一致：习惯这些输入法的人每个ん都打 `nn`，`sinnyou` 要得到しんよう而不是しんにょう。代价是んな要打 `nnna`、こんにちは要打 `konnnichiha`，这也是那些输入法的写法。
-                    emit(MORAIC_N);
                     index += 2;
+                    emit(MORAIC_N, index);
                     continue;
                 }
                 Some(next) if next == b'-' || (is_consonant(next) && next != b'y') => {
-                    emit(MORAIC_N);
                     index += 1;
+                    emit(MORAIC_N, index);
                     continue;
                 }
                 Some(_) => {}
@@ -416,8 +491,8 @@ fn scan_romaji_with(
         // Hepburn 把っち写成 `tchi`，所以 `ch` 前面的 `t` 也是促音。
         let hepburn_tch = current == b't' && bytes[index + 1..].starts_with(b"ch");
         if doubled_consonant || hepburn_tch {
-            emit(SOKUON);
             index += 1;
+            emit(SOKUON, index);
             continue;
         }
 
@@ -428,13 +503,213 @@ fn scan_romaji_with(
                 .map(|&kana| (kana, length))
         });
         let Some((kana, length)) = matched else {
+            // An explicit boundary can protect the kana after a still
+            // unfinished consonant inserted into the middle of a reading.
+            if let Some(offset) = normalized[index..].find('\'').filter(|offset| *offset > 0) {
+                let end = index + offset;
+                emit(&normalized[index..end], end);
+                index = end + 1;
+                continue;
+            }
             // 已消费的字节只可能是 ASCII 表键、`n` 或促音字母，`index` 始终落在字符边界。
             return &normalized[index..];
         };
-        emit(kana);
         index += length;
+        emit(kana, index);
     }
     &normalized[index..]
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct EditUnit {
+    pub end: usize,
+    written: char,
+}
+
+pub(crate) fn edit_units(raw: &str) -> Vec<EditUnit> {
+    let normalized = normalized_romaji(raw);
+    let mut units: Vec<EditUnit> = Vec::with_capacity(raw.len());
+    let mut start = 0;
+    let pending = scan_romaji_spans(&normalized, true, |kana, end| {
+        let count = kana.chars().count();
+        if count == 0 {
+            if let Some(last) = units.last_mut() {
+                last.end = end;
+            }
+        } else {
+            let spelling = &normalized[start..end];
+            for (index, written) in kana.chars().enumerate() {
+                let following = count - index - 1;
+                let boundary = if following == 0 {
+                    end
+                } else if following == 1 {
+                    let tail = kana.chars().last().and_then(|ch| {
+                        let mut utf8 = [0; 4];
+                        let kana = ch.encode_utf8(&mut utf8);
+                        romaji_at(kana).map(|(_, keys)| keys.trim_start_matches(['l', 'x']))
+                    });
+                    tail.filter(|keys| {
+                        !keys.is_empty() && spelling.ends_with(keys) && spelling.len() > keys.len()
+                    })
+                    .map_or(end - following, |keys| end - keys.len())
+                } else {
+                    end - following
+                };
+                units.push(EditUnit {
+                    end: boundary,
+                    written,
+                });
+            }
+        }
+        start = end;
+    });
+    let start = raw.len() - pending.len();
+    units.extend(pending.chars().enumerate().map(|(index, _)| EditUnit {
+        end: start + index + 1,
+        written: raw.as_bytes()[start + index] as char,
+    }));
+    units
+}
+
+/// Preserve the surviving kana when deleting one displayed unit, including
+/// across a shared romaji spelling such as an onset plus a small kana.
+pub(crate) fn delete_edit_unit(
+    raw: &str,
+    units: &[EditUnit],
+    index: usize,
+    limit: usize,
+) -> (String, usize) {
+    let start = unit_boundary(units, index);
+    let end = units[index].end;
+    let wanted: String = units
+        .iter()
+        .enumerate()
+        .filter_map(|(at, unit)| (at != index).then_some(unit.written))
+        .collect();
+    let direct = format!("{}{}", &raw[..start], &raw[end..]);
+    if edit_units(&direct)
+        .iter()
+        .map(|unit| unit.written)
+        .eq(wanted.chars())
+    {
+        return (direct, start);
+    }
+    let rewritten = encode_edit_units(wanted.chars());
+    let output_units = edit_units(&rewritten);
+    if rewritten.len() <= limit
+        && output_units
+            .iter()
+            .map(|unit| unit.written)
+            .eq(wanted.chars())
+    {
+        let caret = unit_boundary(&output_units, index);
+        return (rewritten, caret);
+    }
+    (direct, start)
+}
+
+pub(crate) fn insert_edit_unit(
+    raw: &str,
+    units: &[EditUnit],
+    caret: usize,
+    typed: char,
+    limit: usize,
+) -> Option<(String, usize)> {
+    if raw.len() >= limit {
+        return None;
+    }
+    let direct = format!("{}{typed}{}", &raw[..caret], &raw[caret..]);
+    let after = units.partition_point(|unit| unit.end <= caret);
+    let remaining = &units[after..];
+    if remaining.is_empty()
+        || edit_units(&direct)
+            .iter()
+            .rev()
+            .map(|unit| unit.written)
+            .zip(remaining.iter().rev().map(|unit| unit.written))
+            .take_while(|(actual, expected)| actual == expected)
+            .count()
+            == remaining.len()
+    {
+        return Some((direct, caret + 1));
+    }
+    let start = unit_boundary(units, after);
+    let mut first = encode_edit_units(units[..after].iter().map(|unit| unit.written));
+    if first.ends_with('\'') {
+        first.pop();
+    }
+    first.push(typed);
+    let new_caret = first.len();
+    first.push('\'');
+    let suffix = &raw[start..];
+    if edit_units(suffix)
+        .iter()
+        .map(|unit| unit.written)
+        .eq(remaining.iter().map(|unit| unit.written))
+    {
+        first.push_str(suffix);
+    } else {
+        first.push_str(&encode_edit_units(
+            remaining.iter().map(|unit| unit.written),
+        ));
+    }
+    if first.len() <= limit {
+        Some((first, new_caret))
+    } else {
+        Some((direct, caret + 1))
+    }
+}
+
+pub(crate) fn unit_boundary(units: &[EditUnit], index: usize) -> usize {
+    index
+        .checked_sub(1)
+        .and_then(|index| units.get(index))
+        .map_or(0, |unit| unit.end)
+}
+
+fn encode_edit_units(units: impl Iterator<Item = char>) -> String {
+    let mut output = String::new();
+    let mut kana = String::new();
+    let append_reading = |output: &mut String, kana: &mut String| {
+        let spelling = hiragana_to_romaji(kana);
+        output.push_str(&spelling);
+        if kana.ends_with('ん') && !spelling.ends_with("nn") {
+            output.push('n');
+        }
+        kana.clear();
+    };
+    for written in units {
+        if written.is_ascii() {
+            append_reading(&mut output, &mut kana);
+            output.push(written);
+        } else {
+            if output
+                .as_bytes()
+                .last()
+                .is_some_and(|byte| byte.is_ascii_alphabetic())
+                && kana.is_empty()
+            {
+                output.push('\'');
+            }
+            kana.push(written);
+        }
+    }
+    append_reading(&mut output, &mut kana);
+    output
+}
+
+/// Mapping from complete emitted kana spans to the raw keys that produced them.
+pub(crate) fn reading_boundaries(raw: &str, destination: &mut Vec<(usize, usize)>) {
+    destination.clear();
+    let mut reading_end = 0;
+    scan_romaji_spans(raw, false, |kana, raw_end| {
+        reading_end += kana.len();
+        if let Some(previous) = destination.last_mut().filter(|last| last.0 == reading_end) {
+            previous.1 = raw_end;
+        } else {
+            destination.push((reading_end, raw_end));
+        }
+    });
 }
 
 /// 将 `U+3041..=U+3096` 加 `0x60`；其余字符（包括ー）原样保留。
@@ -594,6 +869,38 @@ mod tests {
     use std::borrow::Cow;
 
     use super::*;
+
+    #[test]
+    fn editing_an_adjacent_unit_keeps_the_surviving_kana() {
+        for (raw, index, remaining) in [
+            ("sya", 1, "し"),
+            ("sya", 0, "ゃ"),
+            ("nka", 1, "ん"),
+            ("nka", 0, "か"),
+            ("ryu", 0, "ゅ"),
+            ("tchi", 1, "っ"),
+        ] {
+            let (spelling, _) = delete_edit_unit(raw, &edit_units(raw), index, 64);
+            let actual: String = edit_units(&spelling)
+                .iter()
+                .map(|unit| unit.written)
+                .collect();
+            assert_eq!(actual, remaining, "{raw} / {spelling}");
+        }
+    }
+
+    #[test]
+    fn insertion_keeps_gemination_after_the_caret() {
+        let raw = "ssssssssssssssss";
+        let (inserted, caret) = insert_edit_unit(raw, &edit_units(raw), 8, 'k', 64).unwrap();
+        let (completed, _) =
+            insert_edit_unit(&inserted, &edit_units(&inserted), caret, 'a', 64).unwrap();
+        let visible: String = edit_units(&completed)
+            .iter()
+            .map(|unit| unit.written)
+            .collect();
+        assert_eq!(visible, format!("{}か{}s", "っ".repeat(8), "っ".repeat(7)));
+    }
 
     /// 拍数不算拗音和外来音的小写假名，促音、拨音、长音各算一拍。
     #[test]

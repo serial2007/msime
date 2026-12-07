@@ -49,12 +49,13 @@ pub enum ImportKind {
     Cantonese,
     /// 新世纪五笔。追加在末尾，已有的序号不变。
     Wubixsj,
+    Japanese,
 }
 
 impl ImportKind {
     fn key_limit(self) -> usize {
         match self {
-            ImportKind::Pinyin | ImportKind::Cantonese => 256,
+            ImportKind::Pinyin | ImportKind::Cantonese | ImportKind::Japanese => 256,
             ImportKind::Wubi | ImportKind::Wubi98 | ImportKind::Wubixsj => 4,
             ImportKind::QuickPhrase => 32,
             ImportKind::English => 64,
@@ -72,6 +73,7 @@ impl ImportKind {
             ImportKind::QuickPhrase => super::quick_phrase_code_is_well_formed(key),
             ImportKind::English => super::english_code_is_well_formed(key),
             ImportKind::Cantonese => super::cantonese_code_is_well_formed(key),
+            ImportKind::Japanese => super::japanese_code_is_well_formed(key),
         }
     }
 }

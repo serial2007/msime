@@ -20,6 +20,15 @@ pub fn is_han_character(character: char) -> bool {
     )
 }
 
+/// Transport-level shape check; the input engine validates complete readings.
+pub fn japanese_code_is_well_formed(code: &str) -> bool {
+    !code.is_empty()
+        && (english_code_is_well_formed(code)
+            || code
+                .chars()
+                .all(|ch| matches!(ch, 'ぁ'..='ゖ' | 'ァ'..='ヶ' | 'ー')))
+}
+
 /// Whether `code` is a usable English input code.
 ///
 /// The code is what the user types; the word beside it is what that types out, and the two need not be the same text - `dont` types out `don't`. The reference accepts any non-empty word beside a code of letters, hyphens and apostrophes (`IsAsciiWord` in its `dictionary_manager`), and the Engine's personal-dictionary check (`validate_personal_dictionary_entry` in `msime-engine`) lowercases the code and accepts the same three kinds of byte.

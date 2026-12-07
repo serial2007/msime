@@ -145,6 +145,7 @@ pub(super) struct InputSession {
     pub prefix_candidates: Vec<WordItem>,
     /// 移动光标后编辑光标后的部分（`SessionOptions::caret_edit_suffix`）。
     pub caret_edit_suffix: bool,
+    pub japanese_romaji_characters: bool,
     /// 光标后编辑的状态，见 `caret_edit.rs`。
     pub caret_edit: CaretEdit,
     pub shuangpin_preedit_uses_raw: bool,
@@ -276,6 +277,7 @@ impl InputSession {
             prefix_query_input: String::new(),
             prefix_candidates: Vec::new(),
             caret_edit_suffix: options.caret_edit_suffix,
+            japanese_romaji_characters: options.japanese_romaji_characters,
             caret_edit: CaretEdit::default(),
             shuangpin_preedit_uses_raw: true,
             single_character_only: options.single_character_only,
@@ -585,6 +587,9 @@ impl InputSession {
             LocalInputMode::TemporaryJapanese => {
                 if !letter && !matches!(value, b'\'' | b'-') {
                     return KeyResult::unhandled();
+                }
+                if self.local_preedit.len() >= crate::japanese::scheme::MAX_JAPANESE_KEYS {
+                    return KeyResult::handled();
                 }
                 let key = match value {
                     b'\'' => SchemeKey::Apostrophe,
@@ -983,7 +988,13 @@ impl InputSession {
             | Command::DeleteForward
             | Command::ConversionLeft
             | Command::ConversionRight => return Some(self.commit_zhuyin_composition()),
-            Command::CommitReading | Command::CycleKanaVariant => return None,
+            Command::CommitReading
+            | Command::CycleKanaVariant
+            | Command::CommitJapaneseHiragana
+            | Command::CommitJapaneseKatakana
+            | Command::CommitJapaneseHalfwidth
+            | Command::CommitJapaneseFullwidthRomaji
+            | Command::CommitJapaneseRomaji => return None,
         };
         let claimed = self.engine.handle_zhuyin_key(key);
         let committed = self.engine.take_zhuyin_committed();
@@ -1126,6 +1137,23 @@ impl InputSession {
             Command::CommitCandidate => self.commit(0),
             // `CommitRawWithoutLearning` 到不了组字（`Session::command` 已经换掉），与 `CommitRaw` 同列只为穷尽。
             Command::CommitRaw | Command::CommitRawWithoutLearning => self.commit_raw(),
+            Command::CommitJapaneseHiragana
+            | Command::CommitJapaneseKatakana
+            | Command::CommitJapaneseHalfwidth
+            | Command::CommitJapaneseFullwidthRomaji
+            | Command::CommitJapaneseRomaji => {
+                if !self.is_japanese() || self.dedicated_english {
+                    return KeyResult::unhandled();
+                }
+                let raw = &self.engine.request().raw_input_with_cases;
+                if raw.is_empty() {
+                    return KeyResult::unhandled();
+                }
+                let text = crate::japanese::romaji::script_text(raw, command);
+                self.reset_composition();
+                self.chain.reset();
+                KeyResult::committed(text)
+            }
             Command::CommitReading => {
                 // Only Japanese has a reading to commit; the other schemes' normalized segmentation is pinyin, not text.
                 if self.scheme() != SchemeType::JapaneseRomaji {
@@ -2190,6 +2218,11 @@ impl InputSession {
         if !options.shift_letter_entry {
             return None;
         }
+        if value == b'R' && self.is_japanese() {
+            return (options.temporary_japanese
+                && self.engine.enabled_schemes().contains(SchemeType::Quanpin))
+            .then_some(LocalInputMode::TemporaryJapanese);
+        }
         let (mode, enabled) = match value {
             b'U' => (LocalInputMode::Unicode, options.unicode),
             b'T' => (LocalInputMode::DateTime, options.date_time),
@@ -2341,9 +2374,15 @@ impl InputSession {
     pub(super) fn enter_local_mode(&mut self, mode: LocalInputMode, letter: u8) -> Option<String> {
         if mode == LocalInputMode::TemporaryJapanese {
             self.temporary_original_scheme = Some(self.scheme());
-            // Japanese reads no language dictionary, so the switch cannot fail.
-            let switched = self.engine.switch_scheme(SchemeType::JapaneseRomaji);
-            debug_assert!(switched.is_ok());
+            let scheme = if self.is_japanese() {
+                SchemeType::Quanpin
+            } else {
+                SchemeType::JapaneseRomaji
+            };
+            if self.engine.switch_scheme(scheme).is_err() {
+                self.temporary_original_scheme = None;
+                return None;
+            }
         }
         self.local_mode = mode;
         self.local_preedit = (letter as char).to_string();
@@ -2368,6 +2407,13 @@ impl InputSession {
     }
 
     fn backspace(&mut self) -> KeyResult {
+        if self.is_japanese()
+            && !self.japanese_romaji_characters
+            && !self.dedicated_english
+            && !self.engine.request().raw_input.is_empty()
+        {
+            return self.edit_at_caret(Command::Backspace);
+        }
         if self
             .caret
             .is_some_and(|caret| caret < self.editing_text_len())
@@ -2459,6 +2505,9 @@ impl InputSession {
         } else {
             self.raw_commit_text()
         };
+        if self.is_japanese() && self.local_mode == LocalInputMode::TemporaryJapanese {
+            raw.retain(|ch| ch != '\'');
+        }
         // 回车上屏的是屏幕上这段预编辑原文，本地模式的入口字母也算在内：临时模式以前把入口字母当标记丢掉，空输入时回车什么都不上屏（#7616）。进词库的词仍要去掉标记，见下面学习那一处。
         // 五笔临时拼音反查的引导键 `z` 同样是标记：回车上屏的是键入的拼音。
         if self.local_mode == LocalInputMode::None

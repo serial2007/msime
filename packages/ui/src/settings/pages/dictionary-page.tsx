@@ -287,7 +287,8 @@ export function DictionarySettingsPage() {
                         setPhraseForm({
                           key: "",
                           value: "",
-                          weight: dictionaryKind === "cantonese" ? CANTONESE_NEW_WORD_WEIGHT : 10,
+                          weight: dictionaryKind === "japanese" ? 100_000
+                            : dictionaryKind === "cantonese" ? CANTONESE_NEW_WORD_WEIGHT : 10,
                           previous: null,
                         })
                       }

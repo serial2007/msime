@@ -108,9 +108,9 @@ impl ProviderRegistry {
                     &paths.dictionary(assets::MAIN_DICTIONARY),
                 )
             }),
-            japanese: enabled
-                .contains(SchemeType::JapaneseRomaji)
-                .then(|| JapaneseProvider::new(&japanese_model)),
+            japanese: enabled.contains(SchemeType::JapaneseRomaji).then(|| {
+                JapaneseProvider::with_journal(&japanese_model, paths.user(assets::USER_JOURNAL))
+            }),
             keymap: None,
             cantonese_path,
             cantonese: None,

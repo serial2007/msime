@@ -918,6 +918,7 @@ impl HostSession {
         options.cantonese_output_conversion = cantonese_output_conversion(&preferences);
         options.single_character_only = preferences.single_character_only;
         options.caret_edit_suffix = caret_edit_suffix_applies(&preferences);
+        options.japanese_romaji_characters = preferences.japanese.edits_romaji_characters();
         options.learning = preferences.learning && !self.read_only_state;
         options.next_word_prediction = next_word_prediction_applies(&preferences);
         options.learn_english_on_enter =
@@ -2661,6 +2662,7 @@ impl HostOptions {
             cantonese_output_conversion: cantonese_output_conversion(&self.preferences),
             single_character_only: self.preferences.single_character_only,
             caret_edit_suffix: caret_edit_suffix_applies(&self.preferences),
+            japanese_romaji_characters: self.preferences.japanese.edits_romaji_characters(),
             learning: self.preferences.learning,
             learn_english_on_enter: self.preferences.enter_learns_english_word,
             next_word_prediction: next_word_prediction_applies(&self.preferences),

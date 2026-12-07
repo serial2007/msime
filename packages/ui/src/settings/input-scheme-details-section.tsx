@@ -97,6 +97,8 @@ function wubiProfileOptions() {
   );
 }
 
+import { japanesePreeditOptions, type JapanesePreferences } from "./japanese-preferences";
+
 export interface InputSchemeDetailsSectionProps {
   scheme: InputSchemeDetailsScheme;
   shuangpinProfile: ShuangpinProfile;
@@ -127,6 +129,8 @@ export interface InputSchemeDetailsSectionProps {
   /** 文档里的粤拼解释方式；缺省为普通粤拼。触屏宿主不显示这一行，粤语双拼在那里是独立的触屏方案。 */
   cantonese?: CantonesePreferences;
   onCantoneseChange?: (cantonese: CantonesePreferences) => void;
+  japanese?: JapanesePreferences;
+  onJapaneseChange?: (japanese: JapanesePreferences) => void;
 }
 
 const zhuyinDescription =
@@ -163,6 +167,8 @@ export function InputSchemeDetailsSection({
   onKoreanChange,
   cantonese,
   onCantoneseChange,
+  japanese,
+  onJapaneseChange,
 }: InputSchemeDetailsSectionProps) {
   // 双拼方案和五笔方案只涉及拼音和五笔；粤拼、注音、越南文、藏文和笔画各有自己的行。
   const hideChineseSchemeOptions =
@@ -249,7 +255,33 @@ export function InputSchemeDetailsSection({
       >
         {wubiProfileOptions()}
       </SelectRow>
-      {schemeNote(
+      {linux && !hasTouchKeyboardSchemes && scheme === "japanese" && onJapaneseChange ? (
+        <>
+          <SelectRow title="日语方案" value={japanese?.jis_kana ? "jis" : "romaji"}
+            onChange={(event) => onJapaneseChange({ ...japanese, jis_kana: event.target.value === "jis" })}>
+            <option value="romaji">罗马音</option>
+            <option value="jis">JIS 假名直输</option>
+          </SelectRow>
+          {!japanese?.jis_kana && (
+            <>
+              <SegmentedRow title="输入框" options={japanesePreeditOptions} value={japanese?.input_preedit ?? "kana"}
+                onChange={(input_preedit) => onJapaneseChange({ ...japanese, input_preedit })} />
+              <SegmentedRow title="候选窗" options={japanesePreeditOptions} value={japanese?.candidate_preedit ?? "kana"}
+                onChange={(candidate_preedit) => onJapaneseChange({ ...japanese, candidate_preedit })} />
+              <SelectRow title="光标移动与删除单位" value={japanese?.edit_unit ?? "kana"}
+                onChange={(event) => onJapaneseChange({ ...japanese, edit_unit: event.target.value === "romaji" ? "romaji" : "kana" })}>
+                <option value="kana">假名（默认）</option>
+                <option value="romaji">罗马字</option>
+              </SelectRow>
+            </>
+          )}
+          <SelectRow title="临时日语 Enter 的行为" value={japanese?.enter ?? "original"}
+            onChange={(event) => onJapaneseChange({ ...japanese, enter: event.target.value === "displayed" ? "displayed" : "original" })}>
+            <option value="original">原始英文</option>
+            <option value="displayed">输入框内容</option>
+          </SelectRow>
+        </>
+      ) : schemeNote(
         "japanese",
         "日语方案",
         japaneseInputSchemeOptions,

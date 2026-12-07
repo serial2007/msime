@@ -105,10 +105,58 @@ impl InputSession {
         if !self.learning_enabled || self.engine.wubi_pinyin_lookup_active() {
             return None;
         }
+        if self.is_japanese()
+            && matches!(
+                self.local_mode,
+                LocalInputMode::None | LocalInputMode::TemporaryJapanese
+            )
+        {
+            return self.learn_japanese_choice(index);
+        }
         let quick_phrase = self.learn_quick_phrase_order(index);
         let shuangpin_typo = self.learn_shuangpin_touch_correction(index);
         let ranked = self.learn_ranked_candidate(index);
         quick_phrase.or(ranked).or(shuangpin_typo)
+    }
+
+    fn learn_japanese_choice(&self, index: usize) -> Option<String> {
+        use crate::japanese::provider::JOURNAL_BASE_WEIGHT;
+        use crate::japanese::romaji::canonical_user_reading;
+        use crate::user_dictionary::journal_words::{adjust_frequency, RankedRow};
+
+        if self.frequency.mode == FrequencyAdjustmentMode::Disabled {
+            return None;
+        }
+        let rows = self.ranking_list();
+        let selected = rows.get(index).filter(|item| item.source.is_dictionary())?;
+        let key = canonical_user_reading(&selected.canonical_pinyin)?;
+        let mut baseline_rank = 0;
+        let ranked: Vec<_> = rows
+            .iter()
+            .filter_map(|item| {
+                let weight = if item.source == CandidateSource::UserDatabase {
+                    item.weight
+                } else {
+                    let weight = JOURNAL_BASE_WEIGHT - baseline_rank;
+                    baseline_rank += 1;
+                    weight
+                };
+                (item.source.is_dictionary() && item.pinyin == selected.pinyin).then(|| RankedRow {
+                    text: item.word.to_string(),
+                    weight,
+                })
+            })
+            .collect();
+        adjust_frequency(
+            self.journal_path(),
+            PersonalDictionaryKind::Japanese,
+            &ranked,
+            &key,
+            &selected.word,
+            self.frequency,
+        )
+        .err()
+        .map(|_| diagnostics::FREQUENCY_NOT_PERSISTED.to_owned())
     }
 
     /// 快捷短语参与调频（`mixed_input.quick_phrase_frequency`，Windows `utility.quick_phrase_frequency`）：组在普通候选里时，选中组内短语让整组按调频规则前移，越过整组选普通候选让整组后退一格、最多退到首页末位（`learn_quick_phrase_order`，input_session.cpp:1054-1096）。

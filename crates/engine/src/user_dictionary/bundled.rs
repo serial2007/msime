@@ -73,7 +73,12 @@ pub fn dictionary_table_entries(
         };
         code
     };
-    if (code.is_empty() && !query.trim().is_empty()) || kind == PersonalDictionaryKind::Cantonese {
+    if (code.is_empty() && !query.trim().is_empty())
+        || matches!(
+            kind,
+            PersonalDictionaryKind::Cantonese | PersonalDictionaryKind::Japanese
+        )
+    {
         return Ok(DictionaryTablePage::default());
     }
     paths.validate().map_err(|_| failed(STORAGE_UNAVAILABLE))?;
@@ -132,7 +137,8 @@ pub fn dictionary_table_entries(
             | PersonalDictionaryKind::Wubi98
             | PersonalDictionaryKind::WubiXsj
             | PersonalDictionaryKind::English
-            | PersonalDictionaryKind::Cantonese => (
+            | PersonalDictionaryKind::Cantonese
+            | PersonalDictionaryKind::Japanese => (
                 format!("{key_column}>=?1 AND {key_column}<?3"),
                 format!("{key_column}=?1"),
             ),
@@ -390,7 +396,7 @@ fn bundled_table(kind: PersonalDictionaryKind, key: &str) -> Option<String> {
         PersonalDictionaryKind::QuickPhrase => Some("quick_parases".to_owned()),
         PersonalDictionaryKind::English => Some("english_words".to_owned()),
         // 粤语的发布词在只读的 `msime-cantonese.db`，不能改权重或删除。
-        PersonalDictionaryKind::Cantonese => None,
+        PersonalDictionaryKind::Cantonese | PersonalDictionaryKind::Japanese => None,
     }
 }
 
@@ -408,7 +414,7 @@ fn lookup_tables(kind: PersonalDictionaryKind, code: &str, word_search: bool) ->
         | PersonalDictionaryKind::WubiXsj
         | PersonalDictionaryKind::QuickPhrase
         | PersonalDictionaryKind::English => 1,
-        PersonalDictionaryKind::Cantonese => 0,
+        PersonalDictionaryKind::Cantonese | PersonalDictionaryKind::Japanese => 0,
     };
     let mut tables = Vec::with_capacity(capacity);
     match kind {
@@ -426,7 +432,7 @@ fn lookup_tables(kind: PersonalDictionaryKind, code: &str, word_search: bool) ->
         | PersonalDictionaryKind::WubiXsj => tables.extend(kind.wubi_table().map(str::to_owned)),
         PersonalDictionaryKind::QuickPhrase => tables.push("quick_parases".to_owned()),
         PersonalDictionaryKind::English => tables.push("english_words".to_owned()),
-        PersonalDictionaryKind::Cantonese => {}
+        PersonalDictionaryKind::Cantonese | PersonalDictionaryKind::Japanese => {}
     }
     tables
 }

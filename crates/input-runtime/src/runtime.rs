@@ -82,6 +82,7 @@ pub enum Action {
 pub(crate) struct PhraseSelection {
     pub(crate) word_before: String,
     pub(crate) reading: String,
+    pub(crate) temporary_japanese: bool,
     /// 选词时正在组字的网格；`None` 是 26 键组字。退格收回这次选词时按它把读音打回去：14 键的读音是组码字母，要从 `grid_key` 进，从 `character` 进会变成全拼 26 键的字母。
     pub(crate) grid: Option<KeyGrid>,
 }
@@ -2674,11 +2675,14 @@ impl<E: InputEngine> Runtime<E> {
         }
         let reading = self.cached.editing_text.as_str();
         let caret = self.cached.caret_position;
+        let japanese = scheme_type(self.cached.scheme) == Some(SchemeType::JapaneseRomaji)
+            || self.cached.local_mode == "temporary_japanese";
         let restore = match action {
             Action::Command(Command::Backspace) => {
-                if !self.backspace_reverts_selection
-                    || reading.chars().count() > 1
-                    || caret != reading.len()
+                if !japanese
+                    && (!self.backspace_reverts_selection
+                        || reading.chars().count() > 1
+                        || caret != reading.len())
                 {
                     return Ok(None);
                 }
@@ -2696,6 +2700,17 @@ impl<E: InputEngine> Runtime<E> {
             .phrase_selections
             .pop()
             .expect("the stack was checked above");
+        let restored = if selection.temporary_japanese {
+            format!(
+                "R{}{}",
+                selection.reading,
+                reading.strip_prefix('R').unwrap_or(reading)
+            )
+        } else if japanese {
+            format!("{}{reading}", selection.reading)
+        } else {
+            selection.reading
+        };
         self.phrase_prefix = selection.word_before;
         self.bump_composition_epoch();
         self.facts.retracted = Some(if restore {
@@ -2716,7 +2731,7 @@ impl<E: InputEngine> Runtime<E> {
         // spelling typed again. The user sees the same thing either way: the pinyin that selection
         // consumed, with its candidates, and the caret at its end.
         self.engine.command(Command::Cancel)?;
-        for byte in selection.reading.bytes() {
+        for byte in restored.bytes() {
             // 字母归组键盘的组码只认 `grid_key`；分词键 `'` 和九键的数字本来就从 `character` 进。
             if matches!(
                 selection.grid,
@@ -2764,6 +2779,7 @@ impl<E: InputEngine> Runtime<E> {
                 self.phrase_selections.push(PhraseSelection {
                     word_before: self.phrase_prefix.clone(),
                     reading: consumed.to_owned(),
+                    temporary_japanese: self.cached.local_mode == "temporary_japanese",
                     grid: self.cached.key_grid.filter(|_| self.cached.grid_composing),
                 });
             }
@@ -3781,16 +3797,31 @@ impl<E: InputEngine> Runtime<E> {
         &mut self,
         value: u8,
     ) -> Result<EngineResult, RuntimeError> {
+        let temporary = self.cached.local_mode == "temporary_japanese";
+        let japanese_scheme = scheme_type(self.cached.scheme) == Some(SchemeType::JapaneseRomaji);
+        let japanese = temporary != japanese_scheme;
+        let seat = if japanese { 0 } else { self.highlighted };
         // Finish through Engine with the host highlight BEFORE asking it to translate.
         // Calling Engine punctuation on an active composition would choose candidate zero.
-        let mut finished = self.finish_seat(self.highlighted)?;
-        self.record_selection(
-            SelectionHow::PunctuationFinish,
-            self.highlighted,
-            &finished,
-            None,
-        );
-        let punctuation = match self.engine.punctuation(value) {
+        let mut finished = self.finish_seat(seat)?;
+        self.record_selection(SelectionHow::PunctuationFinish, seat, &finished, None);
+        // Finishing an R composition restores the previous language before the mark is translated.
+        let translated = if temporary && japanese {
+            msime_engine::japanese_mark(value).map_or_else(
+                || self.engine.punctuation(value),
+                |mark| {
+                    Ok(EngineResult {
+                        handled: true,
+                        has_commit: true,
+                        commit: mark.to_owned(),
+                        diagnostic: String::new(),
+                    })
+                },
+            )
+        } else {
+            self.engine.punctuation(value)
+        };
+        let punctuation = match translated {
             Ok(result) => result,
             Err(error) if finished.has_commit => {
                 // Completion already changed Engine state: never discard that commit.
@@ -4068,6 +4099,13 @@ impl<E: InputEngine> Runtime<E> {
         );
         let reading_before =
             (self.phrase_preedit && selection_action).then(|| self.cached.editing_text.clone());
+        let temporary_raw_prefix = (self.cached.local_mode == "temporary_japanese"
+            && matches!(
+                action,
+                Action::Command(Command::CommitRaw | Command::CommitRawWithoutLearning)
+            ))
+        .then_some(self.phrase_prefix.len())
+        .filter(|length| *length > 0);
         // A digit on the candidate page picks a candidate; the Engine is asked the same question as
         // for Select, so it can begin a phrase the same way.
         let mut selected_by_digit = false;
@@ -4476,7 +4514,15 @@ impl<E: InputEngine> Runtime<E> {
         // selection is recorded as unretractable rather than guessed at.
         let consumed = reading_before
             .as_deref()
-            .and_then(|reading| reading.strip_suffix(self.cached.editing_text.as_str()))
+            .and_then(|reading| {
+                let after = self.cached.editing_text.as_str();
+                if self.cached.local_mode == "temporary_japanese" {
+                    return reading
+                        .strip_prefix('R')?
+                        .strip_suffix(after.strip_prefix('R')?);
+                }
+                reading.strip_suffix(after)
+            })
             .unwrap_or("");
         // 五笔顶字不是造词中途的选词：第五码只是开始下一组编码，顶下来的首选已经是用户定下的字，与 14 键顶字（`GridKey` 不算选择动作）一样立即上屏，不进暂存词段。暂存会让它挡住之后每一次顶字和四码唯一自动上屏（两者都要求没有暂存词段），续打的字母被引擎截在四码外丢掉，Esc 还会连已顶的字一起丢。
         let picked = (selected_by_digit || selection_action || grid_limit_pick) && !wubi_top_commit;
@@ -4496,6 +4542,12 @@ impl<E: InputEngine> Runtime<E> {
             consumed,
             &mut result,
         );
+        if let Some(prefix) = temporary_raw_prefix {
+            if result.commit.as_bytes().get(prefix) == Some(&b'R') {
+                result.commit.remove(prefix);
+                result.commit.insert(0, 'R');
+            }
+        }
         // 选中的文本上屏了，读音却还在：这次选择只用掉了一部分读音。顶字时剩下的是新打的那一键，不算。
         if let Some(selection) = self.facts.selection.as_mut() {
             if selection.outcome == SelectionOutcome::Committed

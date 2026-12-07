@@ -15,6 +15,8 @@ impl Row {
                 text: String::new(),
                 cost: 0,
                 right_id: 0,
+                unknown: 0,
+                last_word_bytes: 0,
             }),
             used: 0,
             ranked: false,
@@ -35,6 +37,8 @@ impl Row {
                 text: join_text(prefix, suffix),
                 cost,
                 right_id,
+                unknown: 0,
+                last_word_bytes: 0,
             };
             self.used += 1;
             return;
@@ -54,6 +58,8 @@ impl Row {
             text: join_text(prefix, suffix),
             cost,
             right_id,
+            unknown: 0,
+            last_word_bytes: 0,
         };
     }
 }

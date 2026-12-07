@@ -179,6 +179,10 @@ fn validate_entry(
             }
             key = syllables;
         }
+        PersonalDictionaryKind::Japanese => {
+            key = crate::japanese::romaji::canonical_user_reading(&key)
+                .ok_or_else(|| EngineError::invalid("日语读音应为完整的罗马字或假名"))?;
+        }
     }
     Ok(PersonalDictionaryEntry {
         kind: entry.kind,
@@ -590,7 +594,7 @@ fn bundled_entry_present(connection: &Connection, entry: &PersonalDictionaryEntr
             "display",
         ),
         // 粤语的发布词在只读的 `msime-cantonese.db` 里，编辑连接上没有它；同一个词再加一遍只是多一行，方案出候选时按词去重。
-        PersonalDictionaryKind::Cantonese => return Ok(false),
+        PersonalDictionaryKind::Cantonese | PersonalDictionaryKind::Japanese => return Ok(false),
     };
     let table_exists = connection
         .query_row(
@@ -901,7 +905,7 @@ fn apply_personal_edit(
             value_bytes,
         )?,
         // 粤语词只记在日志里，下面那一行就是它的全部存储。
-        PersonalDictionaryKind::Cantonese => true,
+        PersonalDictionaryKind::Cantonese | PersonalDictionaryKind::Japanese => true,
     };
     if !applied {
         return Ok(false);
@@ -1033,12 +1037,15 @@ mod tests {
                 ),
             ),
             // 粤语词没有工作表，粤语方案从日志读它。
-            PersonalDictionaryKind::Cantonese => (
+            PersonalDictionaryKind::Cantonese | PersonalDictionaryKind::Japanese => (
                 assets::USER_JOURNAL,
-                "SELECT count(*) FROM user_dictionary_operations WHERE dictionary='cantonese' AND key=?1 AND value=?2 AND operation='upsert'".to_owned(),
+                format!("SELECT count(*) FROM user_dictionary_operations WHERE dictionary='{}' AND key=?1 AND value=?2 AND operation='upsert'", entry.kind.journal_name()),
             ),
         };
-        let file = if entry.kind == PersonalDictionaryKind::Cantonese {
+        let file = if matches!(
+            entry.kind,
+            PersonalDictionaryKind::Cantonese | PersonalDictionaryKind::Japanese
+        ) {
             paths.user(database)
         } else {
             paths.dictionary(database)

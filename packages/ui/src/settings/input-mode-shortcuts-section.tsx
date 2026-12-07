@@ -119,8 +119,8 @@ export function InputModeShortcutsSection({
         {/* 只有 Windows 和 Linux 处理它，所以按键名不分 macOS 的写法。 */}
         {japaneseToggle && (
           <SwitchRow
-            title="Ctrl+Shift+J 在中文和日语之间切换"
-            description="中文方案下按它切到日语，在日语里再按回到上次的中文方案；英文模式下交给应用。关着时这个组合键交给应用；浏览器里它是开发者工具或下载页的快捷键，打开后在浏览器里会被输入法占用。"
+            title={linux ? "Ctrl+Shift+R 在中文和日语之间切换" : "Ctrl+Shift+J 在中文和日语之间切换"}
+            description="中文方案下按它切到日语，在日语里再按回到上次的中文方案；英文模式下交给应用。关着时这个组合键交给应用。"
             checked={keybindings.toggle_japanese_ctrl_shift_j ?? false}
             onChange={(checked) => onChange({ toggle_japanese_ctrl_shift_j: checked })}
           />

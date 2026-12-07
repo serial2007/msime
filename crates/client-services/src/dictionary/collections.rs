@@ -1452,6 +1452,7 @@ fn import_kind(kind: PersonalWordKind) -> ImportKind {
         PersonalWordKind::QuickPhrase => ImportKind::QuickPhrase,
         PersonalWordKind::English => ImportKind::English,
         PersonalWordKind::Cantonese => ImportKind::Cantonese,
+        PersonalWordKind::Japanese => ImportKind::Japanese,
     }
 }
 

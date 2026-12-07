@@ -42,6 +42,8 @@ pub enum PersonalWordKind {
     /// 新世纪五笔。追加在末尾：隐式序号会进 outbox 的请求号。
     #[serde(rename = "wubixsj")]
     WubiXsj,
+    #[serde(rename = "japanese")]
+    Japanese,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -66,6 +68,7 @@ impl PersonalWord {
                 PersonalWordKind::QuickPhrase => "quickPhrase",
                 PersonalWordKind::English => "english",
                 PersonalWordKind::Cantonese => "cantonese",
+                PersonalWordKind::Japanese => "japanese",
             },
             self.key.len(),
             self.key,
@@ -81,7 +84,7 @@ impl PersonalWord {
             PersonalWordKind::Wubi | PersonalWordKind::Wubi98 | PersonalWordKind::WubiXsj => 4,
             PersonalWordKind::QuickPhrase => 32,
             PersonalWordKind::English => 64,
-            PersonalWordKind::Cantonese => 512,
+            PersonalWordKind::Cantonese | PersonalWordKind::Japanese => 512,
         };
         let key_valid = match self.kind {
             PersonalWordKind::Pinyin => super::pinyin_code_is_well_formed(&self.key, true),
@@ -93,6 +96,7 @@ impl PersonalWord {
             }
             PersonalWordKind::English => super::english_code_is_well_formed(&self.key),
             PersonalWordKind::Cantonese => super::cantonese_code_is_well_formed(&self.key),
+            PersonalWordKind::Japanese => super::japanese_code_is_well_formed(&self.key),
         };
         let allowed_controls: &[char] = if self.kind == PersonalWordKind::QuickPhrase {
             &['\n', '\t']

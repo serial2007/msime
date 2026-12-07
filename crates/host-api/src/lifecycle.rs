@@ -138,9 +138,14 @@ impl InputClass {
                 | Command::ConversionLeft
                 | Command::ConversionRight => Self::Edit,
                 Command::CommitCandidate => Self::Selection,
-                Command::CommitRaw | Command::CommitRawWithoutLearning | Command::CommitReading => {
-                    Self::Commit
-                }
+                Command::CommitRaw
+                | Command::CommitRawWithoutLearning
+                | Command::CommitReading
+                | Command::CommitJapaneseHiragana
+                | Command::CommitJapaneseKatakana
+                | Command::CommitJapaneseHalfwidth
+                | Command::CommitJapaneseFullwidthRomaji
+                | Command::CommitJapaneseRomaji => Self::Commit,
                 Command::Cancel => Self::Cancel,
                 Command::CycleKanaVariant | Command::ConvertHanja | Command::EnterQuickPhrase => {
                     Self::Other

@@ -327,6 +327,14 @@ where
 }
 
 impl JapaneseDictionary {
+    pub(super) fn pos_count(&self) -> usize {
+        self.connection_size
+    }
+
+    pub(super) fn has_exact_lemma(&self, reading: &str) -> bool {
+        let index = self.lower_bound(reading);
+        index < self.token_count && self.reading(&self.token_at(index)) == reading
+    }
     /// `None` when the file is missing or fails any header, bounds or ordering check. 产品代码一律经 [`JapaneseDictionary::shared`] 取模型，这个不进缓存的直读只留给测试。
     #[cfg(test)]
     pub fn load(path: &Path) -> Option<JapaneseDictionary> {

@@ -236,6 +236,44 @@ impl InputSession {
             commit: text,
             diagnostic,
         };
+        if self.is_japanese()
+            && matches!(
+                self.local_mode,
+                LocalInputMode::None | LocalInputMode::TemporaryJapanese
+            )
+        {
+            if let Some(item) = self.candidates().get(index) {
+                let request = self.engine.request();
+                let text = item.word.to_string();
+                let rest = item
+                    .source
+                    .is_dictionary()
+                    .then(|| {
+                        request
+                            .raw_input_with_cases
+                            .strip_prefix(item.pinyin.as_ref())
+                    })
+                    .flatten()
+                    .filter(|rest| !rest.is_empty() && rest.len() < request.raw_input.len())
+                    .map(str::to_owned);
+                let diagnostic = self
+                    .ranking_index(index)
+                    .and_then(|rank| self.learn_candidate(rank));
+                if let Some(rest) = rest {
+                    self.engine.replace_active_raw_input(&rest, &rest);
+                    self.online_requests.invalidate();
+                    if self.local_mode == LocalInputMode::TemporaryJapanese {
+                        self.refresh_temporary_japanese();
+                    } else {
+                        self.update_mixed_candidates();
+                    }
+                    return committed(Some(text), diagnostic);
+                }
+                self.reset_composition();
+                self.chain.reset();
+                return committed(Some(text), diagnostic);
+            }
+        }
         if self.local_mode != LocalInputMode::None {
             let text = self
                 .candidates()

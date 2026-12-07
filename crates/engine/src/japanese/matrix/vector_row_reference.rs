@@ -22,6 +22,8 @@ impl Row {
                 text: join_text(prefix, suffix),
                 cost,
                 right_id,
+                unknown: 0,
+                last_word_bytes: 0,
             });
             return;
         }
@@ -42,6 +44,8 @@ impl Row {
                 text: join_text(prefix, suffix),
                 cost,
                 right_id,
+                unknown: 0,
+                last_word_bytes: 0,
             },
         );
     }

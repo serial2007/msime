@@ -199,6 +199,7 @@ pub struct EngineOptions {
     pub single_character_only: bool,
     /// 移动光标后编辑光标后的部分（`SessionOptions::caret_edit_suffix`）。
     pub caret_edit_suffix: bool,
+    pub japanese_romaji_characters: bool,
     /// 0 Telex, 1 VNI (`vietnamese::InputMethod`).
     pub vietnamese_input_method: u8,
     /// 0 modern (hoà), 1 classic (hòa) (`vietnamese::ToneStyle`).
@@ -303,6 +304,7 @@ fn options_for_paths(paths: &RuntimePaths, enabled_schemes: SchemeSet) -> Engine
         cantonese_output_conversion: None,
         single_character_only: false,
         caret_edit_suffix: false,
+        japanese_romaji_characters: false,
         learning: false,
         learn_english_on_enter: true,
         next_word_prediction: false,
@@ -494,6 +496,7 @@ pub fn session_options(options: &EngineOptions) -> Result<SessionOptions> {
         first_page_rows: options.first_page_rows,
         single_character_only: options.single_character_only,
         caret_edit_suffix: options.caret_edit_suffix,
+        japanese_romaji_characters: options.japanese_romaji_characters,
         fuzzy_pinyin: FuzzyPinyinOptions {
             rules: options.fuzzy_pinyin_rules & fuzzy_rule::ALL,
         },

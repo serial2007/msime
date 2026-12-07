@@ -415,6 +415,13 @@ fn command_constant(command: Command) -> u32 {
         Command::ConversionLeft => MSIME_ENGINE_COMMAND_CONVERSION_LEFT,
         Command::ConversionRight => MSIME_ENGINE_COMMAND_CONVERSION_RIGHT,
         Command::CommitRawWithoutLearning => MSIME_ENGINE_COMMAND_COMMIT_RAW_WITHOUT_LEARNING,
+        Command::CommitJapaneseHiragana => MSIME_ENGINE_COMMAND_COMMIT_JAPANESE_HIRAGANA,
+        Command::CommitJapaneseKatakana => MSIME_ENGINE_COMMAND_COMMIT_JAPANESE_KATAKANA,
+        Command::CommitJapaneseHalfwidth => MSIME_ENGINE_COMMAND_COMMIT_JAPANESE_HALFWIDTH,
+        Command::CommitJapaneseFullwidthRomaji => {
+            MSIME_ENGINE_COMMAND_COMMIT_JAPANESE_FULLWIDTH_ROMAJI
+        }
+        Command::CommitJapaneseRomaji => MSIME_ENGINE_COMMAND_COMMIT_JAPANESE_ROMAJI,
     }
 }
 

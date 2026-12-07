@@ -30,6 +30,7 @@ enum Kind {
     Cantonese,
     /// 新世纪五笔，JSON 里是 `wubixsj`。追加在末尾。
     Wubixsj,
+    Japanese,
 }
 
 /// 浏览类型独立于个人词库类型，资源词条不能流入编辑、导入或云同步协议。`cantonese` 两边都有，浏览时一直指发布的粤语词库：资源排在前面，untagged 按顺序先试它。个人粤语词由 `list` 列出。
@@ -147,6 +148,7 @@ impl From<Entry> for DictionaryEntry {
                 Kind::Wubi98 => DictionaryKind::Wubi98,
                 Kind::Cantonese => DictionaryKind::Cantonese,
                 Kind::Wubixsj => DictionaryKind::WubiXsj,
+                Kind::Japanese => DictionaryKind::Japanese,
             },
             key: entry.key,
             value: entry.value,
@@ -165,6 +167,7 @@ impl From<Kind> for msime_engine::host::DictionaryKind {
             Kind::Wubi98 => Self::Wubi98,
             Kind::Cantonese => Self::Cantonese,
             Kind::Wubixsj => Self::WubiXsj,
+            Kind::Japanese => Self::Japanese,
         }
     }
 }
@@ -181,6 +184,7 @@ impl TryFrom<DictionaryEntry> for Entry {
             DictionaryKind::Wubi98 => Kind::Wubi98,
             DictionaryKind::Cantonese => Kind::Cantonese,
             DictionaryKind::WubiXsj => Kind::Wubixsj,
+            DictionaryKind::Japanese => Kind::Japanese,
             _ => return Err("unsupported dictionary kind"),
         };
         Ok(Self {
@@ -1247,6 +1251,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Wubi98 => "wubi98",
         Kind::Cantonese => "cantonese",
         Kind::Wubixsj => "wubixsj",
+        Kind::Japanese => "japanese",
     }
 }
 
@@ -1941,6 +1946,7 @@ fn personal_engine_entry(word: &PersonalWord) -> msime_engine::host::DictionaryE
             PersonalWordKind::Wubi98 => DictionaryKind::Wubi98,
             PersonalWordKind::Cantonese => DictionaryKind::Cantonese,
             PersonalWordKind::WubiXsj => DictionaryKind::WubiXsj,
+            PersonalWordKind::Japanese => DictionaryKind::Japanese,
         },
         key: word.key.clone(),
         value: word.value.clone(),
@@ -2013,6 +2019,7 @@ fn personal_kind(kind: DictionaryKind) -> PersonalWordKind {
         DictionaryKind::Wubi98 => PersonalWordKind::Wubi98,
         DictionaryKind::Cantonese => PersonalWordKind::Cantonese,
         DictionaryKind::WubiXsj => PersonalWordKind::WubiXsj,
+        DictionaryKind::Japanese => PersonalWordKind::Japanese,
         // `DictionaryKind` 是 Engine 的 `non_exhaustive` 枚举，以后加的种类在这里补上；在那之前按 86 五笔不对，所以仍然拦下。
         _ => unreachable!("unsupported personal dictionary kind"),
     }
@@ -2027,6 +2034,7 @@ fn personal_to_kind(kind: PersonalWordKind) -> Kind {
         PersonalWordKind::QuickPhrase => Kind::QuickPhrase,
         PersonalWordKind::English => Kind::English,
         PersonalWordKind::Cantonese => Kind::Cantonese,
+        PersonalWordKind::Japanese => Kind::Japanese,
     }
 }
 
@@ -2060,7 +2068,7 @@ fn validate_entry_within(
     weights: std::ops::RangeInclusive<i64>,
 ) -> Result<(), String> {
     let key_limit = match entry.kind {
-        Kind::Pinyin | Kind::Cantonese => 512,
+        Kind::Pinyin | Kind::Cantonese | Kind::Japanese => 512,
         Kind::Wubi | Kind::Wubi98 | Kind::Wubixsj => 4,
         Kind::QuickPhrase => 32,
         Kind::English => 64,
@@ -2080,6 +2088,9 @@ fn validate_entry_within(
         Kind::English => msime_client_services::dictionary::english_code_is_well_formed(&entry.key),
         Kind::Cantonese => {
             msime_client_services::dictionary::cantonese_code_is_well_formed(&entry.key)
+        }
+        Kind::Japanese => {
+            msime_client_services::dictionary::japanese_code_is_well_formed(&entry.key)
         }
     };
     let allowed_controls: &[char] = if matches!(entry.kind, Kind::QuickPhrase) {
@@ -2132,6 +2143,7 @@ impl From<&Kind> for msime_client_services::dictionary::import::ImportKind {
             Kind::Wubi98 => ImportKind::Wubi98,
             Kind::Cantonese => ImportKind::Cantonese,
             Kind::Wubixsj => ImportKind::Wubixsj,
+            Kind::Japanese => ImportKind::Japanese,
         }
     }
 }

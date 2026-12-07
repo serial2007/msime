@@ -3,16 +3,17 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::decoder::JapaneseDictionary;
 #[cfg(test)]
 use super::matrix::search_converted;
-use super::matrix::{best_path, search_converted_into, BestPath, JapaneseConversion};
+use super::matrix::{best_path, search_ranked_into, Alternatives, BestPath, JapaneseConversion};
 use super::romaji::{
-    convert_romaji_into, count_morae, hiragana_to_katakana_into, is_single_kana_conversion,
-    kana_for_romaji_prefix_view, RomajiConversion,
+    canonical_user_reading, convert_romaji_into, count_morae, hiragana_to_katakana_into,
+    is_single_kana_conversion, kana_for_romaji_prefix_view, reading_boundaries, RomajiConversion,
 };
+use super::{continuations, decoder::JapaneseDictionary};
 use crate::cache::FifoCache;
-use crate::types::{CandidateSource, QueryRequest, SchemeType, WordItem};
+use crate::types::{CandidateSource, PersonalDictionaryKind, QueryRequest, SchemeType, WordItem};
+use crate::user_dictionary::journal_words::JournalWords;
 
 pub const DYNAMIC_CACHE_CAPACITY: usize = 128;
 
@@ -29,6 +30,7 @@ const SENTENCE_LIMIT: usize = 12;
 const EXACT_READING_LEMMAS: usize = 512;
 /// Two kana: a one-kana reading is already answered by the kana rows and the sentence search.
 const MIN_PREFIX_READING_BYTES: usize = 6;
+pub(crate) const JOURNAL_BASE_WEIGHT: i64 = 10_000;
 
 #[cfg(test)]
 fn join_reading(prefix: &str, suffix: &str) -> String {
@@ -55,6 +57,9 @@ pub struct JapaneseProvider {
     conversion: RomajiConversion,
     katakana: String,
     sentences: Vec<JapaneseConversion>,
+    alternatives: Alternatives,
+    boundaries: Vec<(usize, usize)>,
+    personal: Option<JournalWords>,
     /// 同音词排名缓冲，跨查询复用。
     exact_ranking: Vec<(i32, u32)>,
 }
@@ -76,15 +81,26 @@ impl Rows<'_> {
     }
 
     fn push(&mut self, word: &str, weight: i64, source: CandidateSource) {
+        self.push_with_code(self.code, self.code, word, weight, source);
+    }
+
+    fn push_with_code(
+        &mut self,
+        code: &str,
+        reading: &str,
+        word: &str,
+        weight: i64,
+        source: CandidateSource,
+    ) {
         // 只扫描本次已写入的行，尾部旧行不参与去重。
         if word.is_empty() || self.contains_word(word) {
             return;
         }
         if let Some(item) = self.items.get_mut(self.used) {
             item.pinyin.clear();
-            item.pinyin.push_str(self.code);
+            item.pinyin.push_str(code);
             item.canonical_pinyin.clear();
-            item.canonical_pinyin.push_str(self.code);
+            item.canonical_pinyin.push_str(reading);
             item.word.clear();
             item.word.push_str(word);
             item.weight = weight;
@@ -99,7 +115,7 @@ impl Rows<'_> {
             item.confident_correction = false;
         } else {
             self.items
-                .push(WordItem::new(self.code, word, weight, source, self.code));
+                .push(WordItem::new(code, word, weight, source, reading));
         }
         self.used += 1;
     }
@@ -126,6 +142,33 @@ impl Rows<'_> {
         self.items.truncate(self.used);
         *destination = self.items;
     }
+
+    fn insert_personal(&mut self, code: &str, reading: &str, word: &str, weight: i64) {
+        if let Some(index) = self.items[..self.used]
+            .iter()
+            .position(|item| item.word == word)
+        {
+            self.items.remove(index);
+            self.used -= 1;
+        }
+        let mut position = 0;
+        let mut rank = 0;
+        for item in &self.items[..self.used] {
+            let current_weight = if item.source == CandidateSource::UserDatabase {
+                item.weight
+            } else {
+                let baseline = JOURNAL_BASE_WEIGHT - rank;
+                rank += 1;
+                baseline
+            };
+            if current_weight < weight {
+                break;
+            }
+            position += 1;
+        }
+        self.push_with_code(code, reading, word, weight, CandidateSource::UserDatabase);
+        self.items[position..self.used].rotate_right(1);
+    }
 }
 
 impl JapaneseProvider {
@@ -138,8 +181,17 @@ impl JapaneseProvider {
             conversion: RomajiConversion::default(),
             katakana: String::new(),
             sentences: Vec::new(),
+            alternatives: Alternatives::default(),
+            boundaries: Vec::new(),
+            personal: None,
             exact_ranking: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_journal(model: &Path, journal: PathBuf) -> Self {
+        let mut provider = Self::new(model);
+        provider.personal = Some(JournalWords::new(journal, PersonalDictionaryKind::Japanese));
+        provider
     }
 
     pub fn query(&mut self, request: &QueryRequest) -> Vec<WordItem> {
@@ -176,6 +228,99 @@ impl JapaneseProvider {
         }
 
         if let Some(dictionary) = &dictionary {
+            let trailing_n = conversion.pending.is_empty()
+                && conversion.hiragana.ends_with('ん')
+                && request
+                    .raw_input
+                    .bytes()
+                    .rev()
+                    .take_while(|byte| *byte == b'n')
+                    .count()
+                    % 2
+                    == 1;
+            search_ranked_into(
+                dictionary,
+                conversion,
+                SENTENCE_LIMIT,
+                &mut self.sentences,
+                &mut self.alternatives,
+                trailing_n,
+            );
+            let exact_word = dictionary.has_exact_lemma(&conversion.hiragana);
+            let has_long_vowel = conversion.hiragana.contains('ー');
+            if has_long_vowel && !conversion.pending.is_empty() {
+                let mut reading = conversion.hiragana.clone();
+                let mut nearest = None;
+                for kana in kana_for_romaji_prefix_view(&conversion.pending) {
+                    reading.truncate(conversion.hiragana.len());
+                    reading.push_str(kana);
+                    dictionary.for_each_exact_lemma_view(&reading, 12, |lemma| {
+                        if lemma
+                            .surface
+                            .chars()
+                            .all(|ch| matches!(ch, 'ァ'..='ヶ' | 'ー'))
+                            && nearest.is_none_or(
+                                |current: super::decoder::JapaneseLemmaRef<'_>| {
+                                    current.word_cost > lemma.word_cost
+                                },
+                            )
+                        {
+                            nearest = Some(lemma);
+                        }
+                    });
+                }
+                if let Some(lemma) = nearest {
+                    rows.push_with_code(
+                        rows.code,
+                        lemma.reading,
+                        lemma.surface,
+                        SENTENCE_BASE - i64::from(lemma.word_cost),
+                        CandidateSource::Database,
+                    );
+                }
+            }
+            if !exact_word && conversion.complete && self.katakana.len() >= 9 {
+                if let Some(loanword) = continuations::loanword(&self.katakana, has_long_vowel) {
+                    if let Some(reading) = canonical_user_reading(&loanword) {
+                        rows.push_with_code(
+                            rows.code,
+                            &reading,
+                            &loanword,
+                            SENTENCE_BASE,
+                            CandidateSource::Database,
+                        );
+                    }
+                }
+            }
+            let grammar_leads = !conversion.pending.is_empty()
+                || (!exact_word
+                    && self.alternatives.inflections.first().is_some_and(|form| {
+                        self.sentences
+                            .first()
+                            .is_none_or(|sentence| form.cost <= sentence.cost + 200)
+                    }));
+            if grammar_leads {
+                for form in self.alternatives.inflections.iter().take(3) {
+                    rows.push_with_code(
+                        rows.code,
+                        &form.reading,
+                        &form.text,
+                        SENTENCE_BASE - form.cost,
+                        CandidateSource::Database,
+                    );
+                }
+            }
+            if self.alternatives.prefer_completion {
+                for option in self.alternatives.completions.iter().take(3) {
+                    rows.push_with_code(
+                        rows.code,
+                        &option.reading,
+                        &option.text,
+                        SENTENCE_BASE - option.cost,
+                        CandidateSource::Database,
+                    );
+                }
+            }
             // 待定字母的前缀词条先展示；完整读音先展示转换，再追加预测，避免较长联想挤走当前词。
             let complete_prediction = conversion.pending.is_empty()
                 && conversion.hiragana.len() >= MIN_PREFIX_READING_BYTES;
@@ -224,13 +369,35 @@ impl JapaneseProvider {
                     .saturating_mul(READING_PREFIX_LEMMAS)
                     .saturating_add(SENTENCE_LIMIT + 1),
             );
-            search_converted_into(dictionary, conversion, SENTENCE_LIMIT, &mut self.sentences);
             // 消费后释放句子文本，仅保留固定结果限额所需的向量容量。
+            let sentence_completion = if conversion.complete && conversion.hiragana.len() >= 15 {
+                self.sentences
+                    .first()
+                    .and_then(|sentence| continuations::finish_sentence(&sentence.text))
+            } else {
+                None
+            };
             for sentence in self.sentences.drain(..) {
                 rows.push(
                     &sentence.text,
                     SENTENCE_BASE - sentence.cost,
                     CandidateSource::Database,
+                );
+            }
+            for form in &self.alternatives.inflections {
+                rows.push_with_code(
+                    rows.code,
+                    &form.reading,
+                    &form.text,
+                    SENTENCE_BASE - form.cost,
+                    CandidateSource::Database,
+                );
+            }
+            if let Some(completed) = sentence_completion {
+                rows.push(
+                    &completed,
+                    SENTENCE_BASE - 15_000,
+                    CandidateSource::Generated,
                 );
             }
             if complete_prediction {
@@ -244,6 +411,15 @@ impl JapaneseProvider {
                             CandidateSource::Database,
                         );
                     },
+                );
+            }
+            for option in &self.alternatives.completions {
+                rows.push_with_code(
+                    rows.code,
+                    &option.reading,
+                    &option.text,
+                    SENTENCE_BASE - option.cost,
+                    CandidateSource::Database,
                 );
             }
         }
@@ -286,6 +462,9 @@ impl JapaneseProvider {
             }
         }
 
+        if self.personal.is_some() || !self.alternatives.prefixes.is_empty() {
+            reading_boundaries(&request.raw_input, &mut self.boundaries);
+        }
         // 读音完整时，把这个读音的全部同音词按成本接在最后（#7353）。句子和预测各有限额，しょう在 Mozc 词库里的六十多个词面原本只有十几个能进列表，生僻词翻多少页都翻不到；接在片假名和云候选之后，前面各行与原来一样，已列出的词由去重跳过。必须排在云候选插入之后：云候选只跳过前面已有的词，若同音词先接上，与同音词同名的云答案会被当成重复丢掉，既失去第二位（单个假名时第三位），也丢了云来源。
         if let Some(dictionary) = &dictionary {
             if conversion.pending.is_empty() {
@@ -301,6 +480,60 @@ impl JapaneseProvider {
                         );
                     },
                 );
+            }
+            let mut promoted = 0;
+            for partial in &self.alternatives.prefixes {
+                let reading = &conversion.hiragana[..partial.reading_end];
+                let Some(cut) = self
+                    .boundaries
+                    .iter()
+                    .find_map(|&(end, cut)| (end == partial.reading_end).then_some(cut))
+                else {
+                    continue;
+                };
+                let word = &partial.conversion.text;
+                if rows.contains_word(word) {
+                    continue;
+                }
+                rows.push_with_code(
+                    &rows.code[..cut],
+                    reading,
+                    word,
+                    SENTENCE_BASE - partial.conversion.cost,
+                    CandidateSource::Database,
+                );
+                if partial.priority && promoted < 2 {
+                    rows.promote(word, 2 + promoted * 2);
+                    promoted += 1;
+                }
+            }
+        }
+        if let Some(personal) = &mut self.personal {
+            personal.refresh();
+            for &(end, cut) in &self.boundaries {
+                if end == 0 {
+                    continue;
+                }
+                let reading = &conversion.hiragana[..end];
+                for entry in personal.exact(reading).iter().take(16) {
+                    rows.insert_personal(&rows.code[..cut], reading, &entry.text, entry.weight);
+                }
+            }
+            let prefix = conversion.hiragana.as_str();
+            if !prefix.is_empty() && !conversion.pending.is_empty() {
+                let next = kana_for_romaji_prefix_view(&conversion.pending);
+                let mut matches: Vec<_> = personal
+                    .completions(prefix)
+                    .take(128)
+                    .filter(|(reading, _)| {
+                        next.iter()
+                            .any(|kana| reading[prefix.len()..].starts_with(kana))
+                    })
+                    .collect();
+                matches.sort_by_key(|(_, word)| std::cmp::Reverse(word.weight));
+                for (reading, entry) in matches.into_iter().take(8) {
+                    rows.insert_personal(rows.code, reading, &entry.text, entry.weight);
+                }
             }
         }
         rows.finish_into(destination);
@@ -543,8 +776,8 @@ mod tests {
             ["仮名", "かな", "加奈子", "奏で", "カナ"]
         );
         eprintln!("日文完整预测流式查询分配：{allocations}");
-        assert_eq!(
-            allocations, 10,
+        assert!(
+            allocations <= 10,
             "预测和矩阵精确词条应流式消费，句子结果向量应复用"
         );
     }

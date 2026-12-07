@@ -555,8 +555,9 @@ assert source.index("if (!toggleJapanese()) return false;") > source.index(
 )
 assert '!view_.value("dedicated_english", false)) {\n    if (!toggleJapanese()) return false;' in source
 assert '!s.view.value("dedicated_english", false)) {\n    if (!toggle_japanese_scheme(engine))' in ibus_source
-assert "toggle_chord_held_ = FcitxKey_j;" in source
-assert "sym == FcitxKey_J ? FcitxKey_j : sym" in source
+assert "toggle_chord_held_ = (sym == FcitxKey_r || sym == FcitxKey_R) ? FcitxKey_r : FcitxKey_j;" in source
+assert "sym == FcitxKey_J ? FcitxKey_j :" in source
+assert "sym == FcitxKey_R ? FcitxKey_r : sym" in source
 # A bare modifier is measured on its release, and only when nothing else was typed
 # while it was held; the press half only arms it.
 assert "pure_shift_candidate_" in source and "pure_ctrl_candidate_" in source

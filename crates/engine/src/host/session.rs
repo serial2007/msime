@@ -46,6 +46,11 @@ pub enum Command {
     ConversionRight = 14,
     /// 无组字时按独立入口打开快捷短语，不依赖 Shift 入口总开关。
     EnterQuickPhrase = 15,
+    CommitJapaneseHiragana = 16,
+    CommitJapaneseKatakana = 17,
+    CommitJapaneseHalfwidth = 18,
+    CommitJapaneseFullwidthRomaji = 19,
+    CommitJapaneseRomaji = 20,
 }
 
 /// 当前唯一混合候选的输入身份及语言分段，不随候选下标建立平行向量。
@@ -256,18 +261,30 @@ impl Session {
         let confident = value.local_mode == LocalInputMode::None
             && !value.dedicated_english
             && value.candidates.iter().any(|row| row.confident_correction);
-        let display_reading = if !value.scheme.draws_reading() {
-            String::new()
-        } else if value.scheme == SchemeType::JapaneseRomaji
-            && value.local_mode == LocalInputMode::None
-            && !value.dedicated_english
-        {
-            let mut reading = String::new();
-            romaji_display_reading_into(&value.raw_segmentation, &mut reading);
-            reading
-        } else {
-            value.normalized_segmentation.clone()
-        };
+        let temporary_chinese = value.local_mode == LocalInputMode::TemporaryJapanese
+            && value.scheme == SchemeType::JapaneseRomaji;
+        let display_reading =
+            if value.local_mode == LocalInputMode::TemporaryJapanese && !temporary_chinese {
+                let mut reading = String::new();
+                let raw = value.raw_segmentation.strip_prefix('R').unwrap_or_default();
+                romaji_display_reading_into(raw, &mut reading);
+                if reading.is_empty() {
+                    "R".into()
+                } else {
+                    format!("R'{reading}")
+                }
+            } else if !value.scheme.draws_reading() {
+                String::new()
+            } else if value.scheme == SchemeType::JapaneseRomaji
+                && value.local_mode == LocalInputMode::None
+                && !value.dedicated_english
+            {
+                let mut reading = String::new();
+                romaji_display_reading_into(&value.raw_segmentation, &mut reading);
+                reading
+            } else {
+                value.normalized_segmentation.clone()
+            };
         let multilingual_conversion = value.multilingual_conversion.and_then(|conversion| {
             value
                 .candidates
@@ -287,7 +304,12 @@ impl Session {
         );
         let mut output = EngineSnapshot {
             prediction: value.prediction,
-            local_mode: value.local_mode.name().to_owned(),
+            local_mode: if temporary_chinese {
+                "temporary_chinese"
+            } else {
+                value.local_mode.name()
+            }
+            .to_owned(),
             spelling_symbols: value.spelling_symbols,
             dedicated_english: value.dedicated_english,
             nine_key: self.inner.key_grid() == Some(KeyGrid::NineKey),
@@ -319,7 +341,11 @@ impl Session {
                 .collect(),
             candidates: Vec::with_capacity(count),
             candidate_codes: Vec::with_capacity(count),
-            scheme: value.scheme as u8,
+            scheme: if temporary_chinese {
+                SchemeType::Quanpin as u8
+            } else {
+                value.scheme as u8
+            },
             answered_by_pinyin_fallback: value.answered_by_pinyin_fallback,
             wubi_unique_four_code: value.wubi_unique_four_code,
             candidate_annotations: Vec::with_capacity(count),
@@ -778,6 +804,13 @@ impl Session {
             Command::ConversionRight => Ok(result_for(
                 self.inner.command(crate::types::Command::ConversionRight),
             )),
+            Command::CommitJapaneseHiragana
+            | Command::CommitJapaneseKatakana
+            | Command::CommitJapaneseHalfwidth
+            | Command::CommitJapaneseFullwidthRomaji
+            | Command::CommitJapaneseRomaji => Ok(result_for(self.inner.command(
+                crate::types::Command::from_u8(command as u8 - 1).expect("Japanese form ordinals"),
+            ))),
             _ => {
                 // The other host codes are the engine's ordinals one for one (bridge.cpp:1302-1319).
                 let engine = crate::types::Command::from_u8(command as u8)

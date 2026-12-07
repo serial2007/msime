@@ -34,6 +34,7 @@ fn options(root: &Path) -> EngineOptions {
         cantonese_output_conversion: None,
         single_character_only: false,
         caret_edit_suffix: false,
+        japanese_romaji_characters: false,
         learning: false,
         learn_english_on_enter: true,
         next_word_prediction: false,
@@ -1753,7 +1754,7 @@ fn real_engine_cycles_the_last_japanese_kana_variant() {
     assert_eq!(session.snapshot().unwrap().reading, "か");
 }
 
-/// 末尾单个 `n` 在宿主画出的读音里还是字母（#6997）：只打一个 `n` 不会立刻变成ん，`nn` 退格一次能看到变化；`reading` 仍是确定时上屏的读音。
+/// 末尾单个 `n` 在宿主画出的读音里还是字母（#6997）；已经转换的 `nn` 按一个假名删除。
 #[test]
 fn japanese_display_reading_keeps_a_trailing_lone_n() {
     let dir = tempfile::tempdir().unwrap();
@@ -1769,7 +1770,8 @@ fn japanese_display_reading_keeps_a_trailing_lone_n() {
     assert!(session.character(b'n', false).unwrap().handled);
     assert_eq!(readings(&session), ("ん".to_owned(), "ん".to_owned()));
     assert!(session.command(Command::Backspace).unwrap().handled);
-    assert_eq!(readings(&session), ("n".to_owned(), "ん".to_owned()));
+    assert_eq!(readings(&session), (String::new(), String::new()));
+    assert!(session.character(b'n', false).unwrap().handled);
     assert!(session.command(Command::Backspace).unwrap().handled);
     assert_eq!(readings(&session), (String::new(), String::new()));
     type_text(&mut session, b"kan");

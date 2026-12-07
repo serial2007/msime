@@ -273,6 +273,8 @@ export function InputSchemeSettingsContent({
           onKoreanChange={(korean) => onPreferencesChange({ korean })}
           cantonese={preferences.cantonese}
           onCantoneseChange={(cantonese) => onPreferencesChange({ cantonese })}
+          japanese={preferences.japanese}
+          onJapaneseChange={(japanese) => onPreferencesChange({ japanese })}
           onVietnameseChange={(vietnamese) => onPreferencesChange({ vietnamese })}
         />
         {schemePackRow}

@@ -112,6 +112,7 @@
 #include "../src/core/ClientInputModeMemory.h"
 #include "../src/core/AppInputModeRules.h"
 #include "../src/core/JapaneseConversion.h"
+#include "JapaneseKanaKeys.h"
 #include "../src/core/KoreanHanja.h"
 #include "../src/core/InputSchemes.h"
 #include "../src/core/CharacterSetTogglePolicy.h"
@@ -4470,6 +4471,7 @@ public:
   Json view_ = Json::object();
   Json preferences_ = Json::object();
   Json navigation_ = Json::object();
+  std::string japanese_page_return_;
   std::string options_path_;
   // Per-key press counts for the key heatmap, written in batches; see KeyPressCounter.
   msime::linux_host::KeyPressCounter key_presses_;
@@ -8835,22 +8837,73 @@ void FcitxState::refreshToolbar() {
 }
 
 // 候选页下方的辅助行：本地模式、候选预编辑显示拼音时的拼音、光标后编辑生效时的「候选编辑：光标后」、打字连击（有的时候），页码排在最后。classicui 横排时把这一行画在候选那一行的开头，页码放在最前面会挡在拼音前头；macOS 首行把「1 / 3」靠右画在拼音后面，这里照那个顺序排。提示排在连击前面，连击数随按键变宽变窄时提示不跟着挪（CaretEditSuffix.h）。
+namespace {
+bool japanese_view(const Json &view) {
+  return msime::linux_host::japanese_punctuation(view);
+}
+
+std::pair<std::string, size_t> japanese_preedit(const Json &view, const Json &preferences,
+                                                std::string_view surface) {
+  const auto raw = view.value("editing_text", std::string{});
+  const auto caret = std::min(raw.size(), msime::linux_host::strict_json_value(view, "caret_position", raw.size()));
+  const auto japanese = preferences.value("japanese", Json::object());
+  const auto style = japanese.value(std::string(surface), std::string("kana"));
+  const bool jis = japanese.value("jis_kana", false);
+  if ((jis || style == "kana") && (jis || caret == raw.size())) {
+    auto kana = view.value("display_reading", raw);
+    if (jis && kana.starts_with("R'")) kana.erase(1, 1);
+    const auto position = kana.size();
+    return {std::move(kana), position};
+  }
+  const bool separated = style == "segmented";
+  const auto boundaries = view.value("segment_raw_boundaries", Json::array());
+  std::string result;
+  size_t position = 0;
+  for (size_t i = 0; i < raw.size(); ++i) {
+    if (raw[i] == '\'') continue;
+    if (separated && i > 0 && raw[i] != '-' && !result.empty() && result.back() != '-' &&
+        std::find(boundaries.begin(), boundaries.end(), Json(i)) != boundaries.end()) {
+      result += '\'';
+    }
+    if (i < caret) position = result.size() + 1;
+    result += raw[i];
+  }
+  return {std::move(result), position};
+}
+
+std::pair<std::string, size_t> japanese_candidate_preedit(const Json &view, const Json &preferences) {
+  auto [text, caret] = japanese_preedit(view, preferences, "candidate_preedit");
+  const auto prefix = view.value("phrase_prefix", std::string{});
+  if (prefix.empty()) return {std::move(text), caret};
+  size_t insertion = 0;
+  if (view.value("local_mode", std::string{}) == "temporary_japanese" && text.starts_with("R"))
+    insertion = text.starts_with("R'") ? 2 : 1;
+  text.insert(insertion, prefix);
+  return {std::move(text), caret + prefix.size()};
+}
+} // namespace
+
 std::string FcitxState::candidateAux() const {
   std::string aux;
   const auto mode = view_.value("local_mode", std::string("none"));
   if (const char *modeLabel = msime::linux_host::candidate_local_mode_label(mode))
     aux += (aux.empty() ? "" : " · ") + std::string(modeLabel);
   if (preferences_.value("candidate_preedit_style", std::string("pinyin")) == "pinyin") {
-    const auto candidatePreedit = view_.value("preedit", std::string{});
-    if (!candidatePreedit.empty()) {
-      const auto editing = view_.value("editing_text", std::string());
-      const auto caret = std::min(editing.size(), msime::linux_host::strict_json_value(view_, "caret_position", editing.size()));
-      const auto preeditCaret = view_.find("preedit_caret");
-      const auto displayed = msime::linux_host::candidate_preedit_with_caret(
-          candidatePreedit, editing, caret,
-          preeditCaret == view_.end() ? std::nullopt
-                                      : msime::linux_host::strict_json_integer_optional<std::size_t>(*preeditCaret));
-      if (!displayed.empty()) aux += (aux.empty() ? "" : " · ") + displayed;
+    if (japanese_view(view_)) {
+      const auto text = japanese_candidate_preedit(view_, preferences_).first;
+      if (!text.empty()) aux += (aux.empty() ? "" : " · ") + text;
+    } else {
+      const auto candidatePreedit = view_.value("preedit", std::string{});
+      if (!candidatePreedit.empty()) {
+        const auto editing = view_.value("editing_text", std::string());
+        const auto caret = std::min(editing.size(), msime::linux_host::strict_json_value(view_, "caret_position", editing.size()));
+        const auto preeditCaret = view_.find("preedit_caret");
+        const auto displayed = msime::linux_host::candidate_preedit_with_caret(
+            candidatePreedit, editing, caret,
+            preeditCaret == view_.end() ? std::nullopt
+                                        : msime::linux_host::strict_json_integer_optional<std::size_t>(*preeditCaret));
+        if (!displayed.empty()) aux += (aux.empty() ? "" : " · ") + displayed;
+      }
     }
   }
   msime::linux_host::append_caret_edit_suffix_hint(aux, msime::linux_host::caret_edit_suffix(view_), " · ");
@@ -8910,22 +8963,36 @@ void FcitxState::render() {
     auto reading = style == "pinyin" || alwaysInline ? view_.value("preedit", editing) : editing;
     // A Japanese composition is かな, not the letters that produced it; see
     // ../src/core/PhrasePreedit.h for the one case that keeps the letters.
-    const auto kana = view_.value("reading", std::string{});
-    if (msime::linux_host::composition_shows_reading(
-            kana, msime::linux_host::strict_json_value(view_, "caret_position", size_t{}), editing.size()))
+    const bool temporaryJapanese = view_.value("local_mode", std::string{}) == "temporary_japanese";
+    const bool japanese = japanese_view(view_);
+    const auto kana = view_.value(japanese ? "display_reading" : "reading", std::string{});
+    const bool showsReading = msime::linux_host::composition_shows_reading(
+        kana, msime::linux_host::strict_json_value(view_, "caret_position", size_t{}), editing.size());
+    if (showsReading)
       reading = kana;
     // 画的是按键原文时光标按原文的字节偏移放；原文里没有辅助码前导键，插回去时光标跟着后移（#10731）。
     const bool drawsEditing = reading == editing;
     auto caret = msime::linux_host::strict_json_value(view_, "caret_position", size_t{});
+    if (japanese) std::tie(reading, caret) = japanese_preedit(view_, preferences_, "input_preedit");
     if (drawsEditing) msime::linux_host::insert_helpcode_trigger(view_, reading, caret);
     // The piece already picked for the phrase leads the reading, the way the reference draws
     // `word_for_creating_word`. fcitx5 takes the cursor as a byte offset into the string it is
     // given, which is why the offset comes from the same place the text does.
-    const auto composed = msime::linux_host::compose_phrase_preedit(
-        view_.value("phrase_prefix", std::string{}), reading, caret);
+    const auto prefix = view_.value("phrase_prefix", std::string{});
+    std::string marker;
+    if (temporaryJapanese && !prefix.empty() && !reading.empty() && reading.front() == 'R') {
+      marker = reading.substr(0, reading.starts_with("R'") ? 2 : 1);
+      reading.erase(0, marker.size());
+      caret -= std::min(caret, marker.size());
+    }
+    const auto composed = msime::linux_host::compose_phrase_preedit(prefix, reading, caret);
     // 正在组词时，已选的那一段和还在输入的读音分成两个子句：已选的单下划线，读音加下划线并高亮，和上面整句改字的焦点子句同一种画法（phrase_preedit_has_clauses）。Fcitx5 没有粗下划线这种格式，`Bold` 在前端里是字形加粗，会把读音的字母画粗画宽，不是 macOS 那条加粗的下划线。没有已选段时整段照旧单下划线。
     fcitx::Text preedit;
-    if (msime::linux_host::phrase_preedit_has_clauses(composed)) {
+    if (!marker.empty()) preedit.append(marker);
+    if (japanese && !prefix.empty()) {
+      preedit.append(prefix, fcitx::TextFormatFlag::Underline);
+      preedit.append(reading);
+    } else if (msime::linux_host::phrase_preedit_has_clauses(composed)) {
       preedit.append(composed.text.substr(0, composed.prefix_bytes), fcitx::TextFormatFlag::Underline);
       preedit.append(composed.text.substr(composed.prefix_bytes),
                      fcitx::TextFormatFlags{fcitx::TextFormatFlag::Underline, fcitx::TextFormatFlag::HighLight});
@@ -8933,7 +9000,7 @@ void FcitxState::render() {
       preedit.append(composed.text, fcitx::TextFormatFlag::Underline);
     }
     if (drawsEditing)
-      preedit.setCursor(static_cast<int>(composed.caret_bytes));
+    preedit.setCursor(static_cast<int>(composed.caret_bytes + marker.size()));
     // The caret always follows an inline composition; the runtime keeps no caret inside it.
     else if (alwaysInline)
       preedit.setCursor(static_cast<int>(composed.text.size()));
@@ -9180,8 +9247,7 @@ bool FcitxState::expandedKey(fcitx::KeyEvent &event) {
       const bool brackets = sym == FcitxKey_bracketleft || sym == FcitxKey_bracketright;
       const char *binding = minus_equal ? "minus_equal" : brackets ? "brackets"
                           : sym == FcitxKey_comma || sym == FcitxKey_period ? "comma_period" : nullptr;
-      const bool japanese = msime::linux_host::strict_json_value(view_, "scheme", 0u) == 3 ||
-          view_.value("local_mode", std::string("none")) == "temporary_japanese";
+      const bool japanese = japanese_view(view_);
       const bool word_character = word_character_enabled_ && msime::linux_host::strict_json_value(view_, "scheme", 0u) != 3 &&
           (word_character_minus_equal_ ? minus_equal : brackets);
       const auto spelled = static_cast<char32_t>(fcitx::Key::keySymToUnicode(sym));
@@ -9232,12 +9298,18 @@ bool FcitxState::renderNativeCanvas() {
   // 拼音行属于画布，客户端内嵌预编辑仍单独保留。
   const bool viewPreedit =
       content.preedit.empty() && preferences_.value("candidate_preedit_style", std::string("pinyin")) == "pinyin";
-  if (viewPreedit)
+  const bool japanesePreedit = viewPreedit && japanese_view(view_);
+  if (japanesePreedit) {
+    auto [text, caret] = japanese_candidate_preedit(view_, preferences_);
+    content.preedit = std::move(text);
+    content.preedit_cursor = static_cast<int>(caret);
+  } else if (viewPreedit) {
     content.preedit = view_.value("preedit", std::string{});
-  if (!content.preedit.empty() && content.preedit == view_.value("editing_text", std::string{})) {
+  }
+  if (!japanesePreedit && !content.preedit.empty() && content.preedit == view_.value("editing_text", std::string{})) {
     content.preedit_cursor = static_cast<int>(std::min(content.preedit.size(),
         host::strict_json_value(view_, "caret_position", content.preedit.size())));
-  } else if (viewPreedit) {
+  } else if (viewPreedit && !japanesePreedit) {
     // 分词或展开过的拼写（ni'hao）按引擎给的 preedit_caret 放光标，与辅助行（candidateAux）同一条规则。
     const auto preeditCaret = view_.find("preedit_caret");
     if (const auto bytes = host::candidate_preedit_caret_bytes(
@@ -9696,7 +9768,8 @@ bool FcitxState::key(fcitx::KeyEvent &event) {
   }
   // 切换类组合键一次按下只翻转一次，和 Windows 一样：按住时的自动重复被吃掉，不会来回翻转，松开结束这次按住。F 和 f 算同一个键，因为先松开 Shift 会改变松开事件的 keysym；J 和 j 同理。
   if (toggle_chord_held_ != FcitxKey_None &&
-      (sym == FcitxKey_F ? FcitxKey_f : sym == FcitxKey_J ? FcitxKey_j : sym) == toggle_chord_held_) {
+      (sym == FcitxKey_F ? FcitxKey_f : sym == FcitxKey_J ? FcitxKey_j :
+       sym == FcitxKey_R ? FcitxKey_r : sym) == toggle_chord_held_) {
     if (event.isRelease()) toggle_chord_held_ = FcitxKey_None;
     return true;
   }
@@ -10092,11 +10165,12 @@ bool FcitxState::key(fcitx::KeyEvent &event) {
     return true;
   }
   // 英文模式在上面已经交给应用；Engine 自己的英文模式（Ctrl+Shift+E）里同样交给应用，和 Windows 一致。
-  if (japanese_toggle_enabled_ && ctrl && shift && !alt && (sym == FcitxKey_j || sym == FcitxKey_J) &&
+  if (japanese_toggle_enabled_ && ctrl && shift && !alt &&
+      (sym == FcitxKey_j || sym == FcitxKey_J || sym == FcitxKey_r || sym == FcitxKey_R) &&
       !states.testAny(fcitx::KeyStates{fcitx::KeyState::Super, fcitx::KeyState::Hyper}) &&
       !view_.value("dedicated_english", false)) {
     if (!toggleJapanese()) return false;
-    toggle_chord_held_ = FcitxKey_j;
+    toggle_chord_held_ = (sym == FcitxKey_r || sym == FcitxKey_R) ? FcitxKey_r : FcitxKey_j;
     return true;
   }
   if (ctrl && shift && !alt && (sym == FcitxKey_e || sym == FcitxKey_E)) {
@@ -10243,11 +10317,42 @@ bool FcitxState::key(fcitx::KeyEvent &event) {
     const auto spelled = static_cast<char32_t>(fcitx::Key::keySymToUnicode(sym));
     // The XKB keycode (evdev + 8) of the number row is 10..19; Fcitx5 drops Shift from a normalised symbol, so ask the raw event.
     const auto rowCode = event.rawKey().code();
+    if (japanese_view(view_) &&
+        preferences_.value("japanese", Json::object()).value("jis_kana", false)) {
+      const auto modes = preferences_.value("local_modes", Json::object());
+      if (!composing && sym == FcitxKey_R &&
+          event.rawKey().states().test(fcitx::KeyState::Shift) && MSIME_EDITION_TEMPORARY_JAPANESE &&
+          modes.value("temporary_japanese", true) && modes.value("shift_letter_entry", true))
+        return apply(msime_client_character(session_, 'R', true));
+      const auto kana = msime::linux_host::japanese_kana_key(
+          rowCode, event.rawKey().states().test(fcitx::KeyState::Shift));
+      if (!kana.spelling.empty()) {
+        bool handled = false;
+        for (const auto key : kana.spelling)
+          handled = apply(msime_client_character(session_, static_cast<uint8_t>(key), false)) || handled;
+        return handled;
+      }
+      if (kana.punctuation) return punctuation(static_cast<uint8_t>(kana.punctuation));
+      if (kana.voicing) {
+        const auto reading = view_.value("display_reading", std::string{});
+        const auto last = reading.size() >= 3 ? std::string_view(reading).substr(reading.size() - 3) : std::string_view{};
+        const bool hRow = !last.empty() && std::string_view("はひふへほ").find(last) != std::string_view::npos;
+        const bool voiced = !last.empty() && std::string_view("かきくけこさしすせそたちつてとはひふへほう").find(last) != std::string_view::npos;
+        if ((kana.voicing == 1 && voiced) || (kana.voicing == 2 && hRow)) {
+          const bool twice = kana.voicing == 2 || last == "つ" || last == "う";
+          return command(MSIME_CYCLE_KANA_VARIANT) && (!twice || command(MSIME_CYCLE_KANA_VARIANT));
+        }
+        if (composing) command(MSIME_FINISH_COMPOSITION);
+        ic_.commitString(kana.voicing == 1 ? "゛" : "゜");
+        return true;
+      }
+    }
     const bool picks = msime::linux_host::number_row_picks(
         view_, spelled, event.rawKey().states().test(fcitx::KeyState::Shift), rowCode >= 10 && rowCode <= 19,
         preferences_.value("number_row_selection", true) && !view_.value("nine_key", false) &&
             msime::linux_host::visible_page_size(view_.value("candidates", Json::array())) > 0);
-    if ((!picks && msime::linux_host::engine_spelling(view_, spelled)) ||
+    if ((!picks && msime::linux_host::engine_spelling(view_, spelled) &&
+         !(spelled == U'-' && japanese_view(view_))) ||
         (spelled == U' ' && !states.test(fcitx::KeyState::Shift) && msime::linux_host::spelling_space(view_)))
       return apply(msime_client_character(session_, static_cast<uint8_t>(spelled),
                                           event.rawKey().states().test(fcitx::KeyState::Shift)));
@@ -10352,7 +10457,41 @@ bool FcitxState::key(fcitx::KeyEvent &event) {
     }
   }
   if (composing && (!commitsOnBlur() || openedList)) {
-    const bool japanese = msime::linux_host::strict_json_value(view_, "scheme", 0u) == 3;
+    const bool temporaryJapanese = view_.value("local_mode", std::string{}) == "temporary_japanese";
+    const bool japanese = japanese_view(view_);
+    if (japanese && !shift && !ctrl && !alt) {
+      switch (sym) {
+      case FcitxKey_F6: return command(MSIME_COMMIT_JAPANESE_HIRAGANA);
+      case FcitxKey_F7: return command(MSIME_COMMIT_JAPANESE_KATAKANA);
+      case FcitxKey_F8: return command(MSIME_COMMIT_JAPANESE_HALFWIDTH);
+      case FcitxKey_F9: return command(MSIME_COMMIT_JAPANESE_FULLWIDTH_ROMAJI);
+      default: break;
+      }
+    }
+    if (japanese && navigation_.value("minus_equal", true)) {
+      const auto page = msime::linux_host::strict_json_value(view_, "page", size_t{0});
+      const auto pages = msime::linux_host::strict_json_value(view_, "page_count", size_t{0});
+      if (sym == FcitxKey_equal || sym == FcitxKey_plus) {
+        japanese_page_return_.clear();
+        if (page + 1 < pages) return command(MSIME_NEXT_PAGE);
+        if (pages > 1) return true;
+      }
+      if (sym == FcitxKey_minus && !shift) {
+        const auto raw = view_.value("editing_text", std::string{});
+        if (page > 0) {
+          if (page == 1) japanese_page_return_ = raw;
+          return command(MSIME_PREVIOUS_PAGE);
+        }
+        if (!raw.empty() && japanese_page_return_ == raw) {
+          japanese_page_return_.clear();
+          return true;
+        }
+      } else if (sym == FcitxKey_Page_Up && page == 1 && navigation_.value("page_up_down", true)) {
+        japanese_page_return_ = view_.value("editing_text", std::string{});
+      } else {
+        japanese_page_return_.clear();
+      }
+    }
     // The marks among these keys stay punctuation while a Korean Hanja list is open, as they are with no list (core/KoreanHanja.h): the Engine closes the list and writes the Hangul with the mark. Page Up, Page Down and Tab still page.
     if (!shift && msime::linux_host::visible_page_size(view_.at("candidates")) > 0 && !koreanHanjaList) {
       if (word_character_enabled_ && !japanese &&
@@ -10364,18 +10503,18 @@ bool FcitxState::key(fcitx::KeyEvent &event) {
            (!word_character_minus_equal_ && sym == FcitxKey_bracketright)))
         return selectEdge(MSIME_LAST_HAN);
       if ((sym == FcitxKey_minus && !japanese && navigation_.value("minus_equal", true)) ||
-          (sym == FcitxKey_comma && navigation_.value("comma_period", true)) ||
+          (sym == FcitxKey_comma && !japanese && navigation_.value("comma_period", true)) ||
           (sym == FcitxKey_bracketleft && navigation_.value("brackets", false)))
         return command(MSIME_PREVIOUS_PAGE);
       if ((sym == FcitxKey_equal && !japanese && navigation_.value("minus_equal", true)) ||
-          (sym == FcitxKey_period && navigation_.value("comma_period", true)) ||
+          (sym == FcitxKey_period && !japanese && navigation_.value("comma_period", true)) ||
           (sym == FcitxKey_bracketright && navigation_.value("brackets", false)))
         return command(MSIME_NEXT_PAGE);
     }
     // Japanese converts with Space and commits the kana with Enter. Sending the Engine's
     // raw-input command here commits the romaji, and committing the first candidate on Space
     // leaves no way to reach the second. See ../src/core/JapaneseConversion.h.
-    if (japanese && composing &&
+    if (japanese && !temporaryJapanese && composing &&
         (sym == FcitxKey_Return || sym == FcitxKey_KP_Enter || sym == FcitxKey_space)) {
       using Action = msime::linux_host::JapaneseConversion::Action;
       const auto reading = view_.value("editing_text", std::string{});
@@ -10401,7 +10540,11 @@ bool FcitxState::key(fcitx::KeyEvent &event) {
                 session_, msime::linux_host::strict_json_value(id, "generation", uint64_t{0}),
                 msime::linux_host::strict_json_value(id, "index", size_t{0})));
         }
-        if (action == Action::CommitReading && command(MSIME_COMMIT_READING)) return true;
+        if (action == Action::CommitReading) {
+          const auto jp = preferences_.value("japanese", Json::object());
+          return command(jp.value("jis_kana", false) || jp.value("input_preedit", std::string("kana")) == "kana"
+              ? MSIME_COMMIT_JAPANESE_HIRAGANA : MSIME_COMMIT_JAPANESE_ROMAJI);
+        }
       }
     }
     switch (sym) {
@@ -10410,6 +10553,12 @@ bool FcitxState::key(fcitx::KeyEvent &event) {
     case FcitxKey_Delete: case FcitxKey_KP_Delete: return command(MSIME_DELETE_FORWARD);
     // With a Korean Hanja list or a Zhuyin list open Return chooses the highlighted candidate, as Space does; only the session knows the highlight, so the command is the candidate one (msime_client.h).
     case FcitxKey_Return: case FcitxKey_KP_Enter:
+      if (temporaryJapanese && japanese) {
+        const auto jp = preferences_.value("japanese", Json::object());
+        if (jp.value("enter", std::string("original")) == "displayed")
+          return command(jp.value("jis_kana", false) || jp.value("input_preedit", std::string("kana")) == "kana"
+              ? MSIME_COMMIT_JAPANESE_HIRAGANA : MSIME_COMMIT_JAPANESE_ROMAJI);
+      }
       return command(openedList ? MSIME_COMMIT_CANDIDATE : MSIME_COMMIT_RAW);
     case FcitxKey_space: return command(MSIME_COMMIT_CANDIDATE);
     // 全拼和双拼里左右键是整句改字的光标键，引擎进不了改字时自己按字母光标处理。
@@ -10518,11 +10667,13 @@ bool FcitxState::key(fcitx::KeyEvent &event) {
         std::ispunct(static_cast<unsigned char>(text[0])) != 0 &&
         // 正在拼写时，撇号在表情、颜文字和日文模式里是 Engine 的输入字符，与 IBus 路由一致。在韩文、注音和越南文里它和别的标点一样跟在打开的组字后面。藏文的撇号列在 spelling_symbols 里，在前面已经作为字符交给 Engine。
         !(text[0] == '\'' && composing && !commitsOnBlur());
-    const bool japaneseLongVowel = msime::linux_host::strict_json_value(view_, "scheme", 0u) == 3 && !shift &&
-                                   (text[0] == '-' || text[0] == '=');
+    const bool japanese = japanese_view(view_);
+    const bool japaneseLongVowel = japanese && !shift && text[0] == '-';
     if (japaneseLongVowel)
       return apply(msime_client_character(session_, static_cast<uint8_t>(text[0]), false));
     if (asciiPunctuation) {
+      if (japanese && (text[0] == ',' || text[0] == '.'))
+        return punctuation(static_cast<uint8_t>(text[0]));
       if (repeatSmartPunctuationToChinese(text[0]))
         return true;
       // 韩文、越南文和藏文的标点是普通 ASCII，注音的标点只取自 Engine，所以都不补全成对标点。

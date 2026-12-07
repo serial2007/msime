@@ -5556,6 +5556,7 @@ fn real_engine_options(root: &std::path::Path) -> msime_engine::host::EngineOpti
         cantonese_output_conversion: None,
         single_character_only: false,
         caret_edit_suffix: false,
+        japanese_romaji_characters: false,
         learning: false,
         learn_english_on_enter: true,
         next_word_prediction: false,

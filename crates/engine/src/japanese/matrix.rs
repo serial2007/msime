@@ -1,6 +1,7 @@
 //! 日文句子转换矩阵（schemes-lang.md §5.6、`japanese_matrix_search.cpp`）：每个读音位置保留前八条路径，按词条跨度扩展，并以未知假名回退保证可达；物理行滚动复用。
 
 use super::decoder::JapaneseDictionary;
+use super::ranking;
 use super::romaji::{kana_for_romaji_prefix_view, RomajiConversion};
 
 pub const MAX_NODES_PER_ROW: usize = 8;
@@ -21,11 +22,42 @@ pub struct JapaneseConversion {
     pub cost: i64,
 }
 
+pub(crate) struct PartialConversion {
+    pub conversion: JapaneseConversion,
+    pub reading_end: usize,
+    pub priority: bool,
+}
+
+pub(crate) struct Completion {
+    pub text: String,
+    pub reading: String,
+    pub cost: i64,
+}
+
+#[derive(Default)]
+pub(crate) struct Alternatives {
+    pub completions: Vec<Completion>,
+    pub inflections: Vec<Completion>,
+    pub prefixes: Vec<PartialConversion>,
+    pub prefer_completion: bool,
+}
+
 #[derive(Debug, Clone)]
 struct Node {
     text: String,
     cost: i64,
     right_id: u16,
+    unknown: u16,
+    last_word_bytes: u32,
+}
+
+impl Node {
+    fn last_word(&self) -> &str {
+        if self.right_id == 0 {
+            return "";
+        }
+        &self.text[self.text.len() - self.last_word_bytes as usize..]
+    }
 }
 
 /// Unique by text, never empty, at most `limit`.
@@ -76,12 +108,20 @@ impl Row {
         }
     }
 
+    #[cfg(test)]
     fn extend(&mut self, prefix: &str, suffix: &str, cost: i64, right_id: u16) {
+        self.extend_path(prefix, suffix, cost, right_id, 0);
+    }
+
+    fn extend_path(&mut self, prefix: &str, suffix: &str, cost: i64, right_id: u16, unknown: u16) {
+        let last_word_bytes = u32::try_from(suffix.len()).expect("word byte length");
         if self.nodes.len() < MAX_NODES_PER_ROW {
             self.nodes.push(Node {
                 text: join_text(prefix, suffix),
                 cost,
                 right_id,
+                unknown,
+                last_word_bytes,
             });
             return;
         }
@@ -102,6 +142,8 @@ impl Row {
                 text: join_text(prefix, suffix),
                 cost,
                 right_id,
+                unknown,
+                last_word_bytes,
             },
         );
     }
@@ -121,15 +163,48 @@ pub fn search_converted(
             items: Vec::with_capacity(limit),
             limit,
         },
+        None,
     )
 }
 
 /// 先释放旧结果文本，再复用结果向量；排序、去重与限额仍由同一搜索核心处理。
+#[cfg(test)]
 pub(crate) fn search_converted_into(
     dictionary: &JapaneseDictionary,
     conversion: &RomajiConversion,
     limit: usize,
     destination: &mut Vec<JapaneseConversion>,
+) {
+    search_into(dictionary, conversion, limit, destination, None);
+}
+
+pub(crate) fn search_ranked_into(
+    dictionary: &JapaneseDictionary,
+    conversion: &RomajiConversion,
+    limit: usize,
+    destination: &mut Vec<JapaneseConversion>,
+    alternatives: &mut Alternatives,
+    trailing_n: bool,
+) {
+    alternatives.completions.clear();
+    alternatives.inflections.clear();
+    alternatives.prefixes.clear();
+    alternatives.prefer_completion = false;
+    search_into(
+        dictionary,
+        conversion,
+        limit,
+        destination,
+        Some((alternatives, trailing_n)),
+    );
+}
+
+fn search_into(
+    dictionary: &JapaneseDictionary,
+    conversion: &RomajiConversion,
+    limit: usize,
+    destination: &mut Vec<JapaneseConversion>,
+    ranked: Option<(&mut Alternatives, bool)>,
 ) {
     destination.clear();
     destination.reserve(limit);
@@ -140,6 +215,7 @@ pub(crate) fn search_converted_into(
             items: std::mem::take(destination),
             limit,
         },
+        ranked,
     );
 }
 
@@ -147,10 +223,15 @@ fn search_with_output(
     dictionary: &JapaneseDictionary,
     conversion: &RomajiConversion,
     mut output: Output,
+    mut ranked: Option<(&mut Alternatives, bool)>,
 ) -> Vec<JapaneseConversion> {
     let reading = conversion.hiragana.as_str();
     let pending = conversion.pending.as_str();
     let limit = output.limit;
+    let learned = ranked.is_some() && ranking::supports(dictionary);
+    if !learned {
+        ranked = None;
+    }
     if limit == 0 {
         return output.items;
     }
@@ -182,6 +263,8 @@ fn search_with_output(
         text: String::new(),
         cost: 0,
         right_id: 0,
+        unknown: 0,
+        last_word_bytes: 0,
     });
 
     for start in 0..mora_count {
@@ -195,30 +278,91 @@ fn search_with_output(
             continue;
         }
         let mut previous_row = std::mem::take(&mut rows[slot]);
+        let expected: [Option<&str>; MAX_NODES_PER_ROW] = std::array::from_fn(|index| {
+            learned
+                .then(|| previous_row.nodes.get(index))
+                .flatten()
+                .and_then(|node| super::continuations::expected_next(&node.text))
+        });
+        if let Some((alternatives, trailing_n)) = ranked.as_mut() {
+            collect_alternatives(
+                dictionary,
+                reading,
+                start_byte,
+                pending_kana,
+                *trailing_n,
+                &previous_row.nodes,
+                alternatives,
+            );
+        }
         let max_end = mora_count.min(start + MAX_LEMMA_MORA);
         for end in start + 1..=max_end {
             let end_slot = end % (MAX_LEMMA_MORA + 1);
             let key = &reading[start_byte..boundaries[end_slot]];
             let target = &mut rows[end_slot];
-            dictionary.for_each_exact_lemma_view(key, 24, |lemma| {
-                for previous in &previous_row.nodes {
-                    let cost = previous.cost
-                        + i64::from(lemma.word_cost)
-                        + i64::from(dictionary.connection_cost(previous.right_id, lemma.left_id));
-                    target.extend(&previous.text, lemma.surface, cost, lemma.right_id);
-                }
+            const LEMMA_LIMIT: usize = 24;
+            let mut lemmas = [None; LEMMA_LIMIT];
+            let mut count = 0;
+            let mut best_spelling = 0;
+            let reading_hash = learned.then(|| ranking::reading_hash(key));
+            dictionary.for_each_exact_lemma_view(key, LEMMA_LIMIT, |lemma| {
+                let spelling =
+                    reading_hash.map_or(0, |hash| ranking::spelling(hash, lemma.surface));
+                best_spelling = best_spelling.max(spelling);
+                lemmas[count] = Some((lemma, spelling));
+                count += 1;
             });
+            for (lemma, spelling) in lemmas.into_iter().flatten() {
+                let lexical_cost = if learned {
+                    ranking::lexical_cost(
+                        lemma,
+                        lemma.surface,
+                        best_spelling - spelling,
+                        start == 0 && end == mora_count && pending.is_empty(),
+                    )
+                } else {
+                    i64::from(lemma.word_cost)
+                };
+                for (previous, next) in previous_row.nodes.iter().zip(expected) {
+                    let connection = if learned {
+                        ranking::connection(
+                            dictionary,
+                            previous.right_id,
+                            previous.last_word(),
+                            &previous.text,
+                            next,
+                            lemma,
+                            lemma.surface,
+                        )
+                    } else {
+                        i64::from(dictionary.connection_cost(previous.right_id, lemma.left_id))
+                    };
+                    target.extend_path(
+                        &previous.text,
+                        lemma.surface,
+                        previous.cost + lexical_cost + connection,
+                        lemma.right_id,
+                        previous.unknown,
+                    );
+                }
+            }
         }
 
         let next_slot = (start + 1) % (MAX_LEMMA_MORA + 1);
         let kana = &reading[start_byte..boundaries[next_slot]];
         let target = &mut rows[next_slot];
         for previous in &previous_row.nodes {
-            target.extend(
+            target.extend_path(
                 &previous.text,
                 kana,
-                previous.cost + i64::from(UNKNOWN_KANA_COST),
+                previous.cost + i64::from(UNKNOWN_KANA_COST)
+                    - if learned {
+                        ranking::surface_pair(&previous.text, kana)
+                    } else {
+                        0
+                    },
                 0,
+                previous.unknown.saturating_add(1),
             );
         }
 
@@ -233,9 +377,16 @@ fn search_with_output(
 
     let mut finals = std::mem::take(&mut rows[mora_count % (MAX_LEMMA_MORA + 1)]).nodes;
     for node in &mut finals {
-        node.cost += i64::from(dictionary.connection_cost(node.right_id, 0));
+        node.cost += if learned {
+            ranking::ending(dictionary, node.right_id)
+        } else {
+            i64::from(dictionary.connection_cost(node.right_id, 0))
+        };
     }
     finals.sort_by_key(|node| node.cost);
+    if let Some((alternatives, trailing_n)) = ranked {
+        rank_alternatives(&finals, !pending.is_empty() || trailing_n, alternatives);
+    }
     let mut finals = finals.into_iter();
     if let Some(best) = finals.next() {
         output.push_owned(best.text, best.cost);
@@ -272,6 +423,9 @@ fn search_with_output(
         output.push_owned(node.text, node.cost);
     }
 
+    if learned {
+        return output.items;
+    }
     // 矩阵窗口已覆盖早期位置；前缀从原读音末尾反向遍历，页满时不再解码。
     let mut prefixes = reading.char_indices();
     while !output.full() {
@@ -284,6 +438,171 @@ fn search_with_output(
         });
     }
     output.items
+}
+
+/// Keep reliable conversion boundaries and extend the last word from any
+/// reachable boundary, using the same lexical and connection costs as search.
+fn collect_alternatives(
+    dictionary: &JapaneseDictionary,
+    reading: &str,
+    end: usize,
+    pending_kana: &[&str],
+    trailing_n: bool,
+    nodes: &[Node],
+    alternatives: &mut Alternatives,
+) {
+    if end >= 6 {
+        if let Some(node) = nodes
+            .iter()
+            .filter(|node| node.unknown == 0)
+            .min_by_key(|node| node.cost)
+        {
+            alternatives.prefixes.push(PartialConversion {
+                conversion: JapaneseConversion {
+                    text: node.text.clone(),
+                    cost: node.cost + i64::from(dictionary.connection_cost(node.right_id, 0)),
+                },
+                reading_end: end,
+                priority: false,
+            });
+        }
+    }
+
+    let suffix = &reading[end..];
+    let (suffix, next) = if trailing_n {
+        (
+            suffix.strip_suffix('ん').unwrap_or(suffix),
+            kana_for_romaji_prefix_view("n"),
+        )
+    } else {
+        (suffix, pending_kana)
+    };
+    let typed = suffix.chars().count();
+    if nodes.iter().any(|node| node.unknown == 0) {
+        super::morphology::forms(dictionary, suffix, next, |form| {
+            for node in nodes.iter().filter(|node| node.unknown == 0).take(4) {
+                let cost = node.cost
+                    + ranking::lexical_cost(form.lemma, &form.surface, 0, false)
+                    + form.adjustment
+                    + ranking::connection(
+                        dictionary,
+                        node.right_id,
+                        node.last_word(),
+                        &node.text,
+                        super::continuations::expected_next(&node.text),
+                        form.lemma,
+                        &form.surface,
+                    )
+                    + ranking::ending(dictionary, form.lemma.right_id)
+                    + if form.supported_end { 0 } else { 1_500 };
+                let candidates = &mut alternatives.inflections;
+                let index = candidates.partition_point(|item| item.cost <= cost);
+                if index >= 6 {
+                    continue;
+                }
+                let text = join_text(&node.text, &form.surface);
+                if let Some(existing) = candidates.iter().position(|item| item.text == text) {
+                    if existing < index {
+                        continue;
+                    }
+                    candidates.remove(existing);
+                }
+                if candidates.len() == 6 {
+                    candidates.pop();
+                }
+                candidates.insert(
+                    index,
+                    Completion {
+                        text,
+                        reading: join_text(&reading[..end], &form.reading),
+                        cost,
+                    },
+                );
+            }
+        });
+    }
+    if !(2..=10).contains(&typed) || next.is_empty() {
+        return;
+    }
+    dictionary.for_each_continuing_lemma_view(suffix, next, 12, |lemma| {
+        let missing = lemma.reading[suffix.len()..].chars().count();
+        if missing > 4 {
+            return;
+        }
+        for node in nodes.iter().filter(|node| node.unknown == 0) {
+            let cost = node.cost
+                + ranking::lexical_cost(lemma, lemma.surface, 0, false)
+                + ranking::connection(
+                    dictionary,
+                    node.right_id,
+                    node.last_word(),
+                    &node.text,
+                    super::continuations::expected_next(&node.text),
+                    lemma,
+                    lemma.surface,
+                )
+                + ranking::ending(dictionary, lemma.right_id)
+                + 450 * missing.saturating_sub(1) as i64;
+            let completions = &mut alternatives.completions;
+            const LIMIT: usize = 12;
+            let index = completions.partition_point(|item| item.cost <= cost);
+            if index >= LIMIT {
+                continue;
+            }
+            let text = join_text(&node.text, lemma.surface);
+            if let Some(existing) = completions.iter().position(|item| item.text == text) {
+                if existing < index {
+                    continue;
+                }
+                completions.remove(existing);
+            }
+            if completions.len() == LIMIT {
+                completions.pop();
+            }
+            completions.insert(
+                index,
+                Completion {
+                    text,
+                    reading: join_text(&reading[..end], lemma.reading),
+                    cost,
+                },
+            );
+        }
+    });
+}
+
+fn rank_alternatives(finals: &[Node], incomplete: bool, choices: &mut Alternatives) {
+    let Some(best) = finals.first() else { return };
+    choices.prefer_completion = incomplete
+        && choices.completions.first().is_some_and(|completion| {
+            completion.cost < best.cost + if best.unknown > 0 { 1_500 } else { 0 }
+        });
+    choices
+        .inflections
+        .retain(|option| option.cost <= best.cost + 4_000);
+    let credible = finals
+        .iter()
+        .take(4)
+        .take_while(|node| node.cost <= best.cost + 3_000);
+    choices.prefixes.sort_by_cached_key(|partial| {
+        let votes = credible
+            .clone()
+            .filter(|node| node.text.starts_with(&partial.conversion.text))
+            .count();
+        let normalized = partial.conversion.cost * 3 / partial.reading_end as i64;
+        (
+            std::cmp::Reverse(votes),
+            normalized,
+            std::cmp::Reverse(partial.reading_end),
+        )
+    });
+    for partial in choices.prefixes.iter_mut().take(2) {
+        let votes = credible
+            .clone()
+            .filter(|node| node.text.starts_with(&partial.conversion.text))
+            .count();
+        partial.priority = votes >= 2 || (best.unknown > 0 && votes > 0);
+    }
 }
 
 /// 整段读音的最佳路径，外加这条路径上有几个假名是靠未知假名回退（`UNKNOWN_KANA_COST`）拼上的。

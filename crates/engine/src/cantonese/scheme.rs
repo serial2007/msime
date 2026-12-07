@@ -1976,7 +1976,7 @@ mod tests {
             )
             .unwrap();
         words.refresh();
-        assert_eq!(words.generation, generation);
+        assert_eq!(words.0.generation, generation);
         assert_eq!(
             first_row(
                 &scheme,
@@ -1995,7 +1995,7 @@ mod tests {
             )
             .unwrap();
         words.refresh();
-        assert_ne!(words.generation, generation);
+        assert_ne!(words.0.generation, generation);
         assert_eq!(
             first_row(
                 &scheme,

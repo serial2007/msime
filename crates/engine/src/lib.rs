@@ -42,6 +42,7 @@ pub mod ordering;
 mod paths;
 mod pinyin;
 mod punctuation;
+pub use punctuation::japanese_mark;
 mod quanpin;
 mod session;
 mod shared_string;
